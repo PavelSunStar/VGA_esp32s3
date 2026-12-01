@@ -6,10 +6,6 @@
 #include "fonts/font_def.h"
 #include "structures.h"
 #include "Matrix.h"
-//#include "colorConverter.h"
-
-
-//#include "VGA_Math.h"
 
 class VGA_esp32{
     public:
@@ -92,13 +88,13 @@ class VGA_esp32{
         void println(unsigned long value);
         void printf(const char* format, ...);   
         
-        void putAffineChar(int dstX, int dstY, char ch, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffineString(int dstX, int dstY, const char* str, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffineInt(int dstX, int dstY, int value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffineUInt(int dstX, int dstY, unsigned int value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffineLong(int dstX, int dstY, long value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffineULong(int dstX, int dstY, unsigned long value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY);
-        void putAffinePrintf(int dstX, int dstY, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY, const char* format, ...);              
+        void putAffineChar(int dstX, int dstY, char ch, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffineString(int dstX, int dstY, const char* str, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffineInt(int dstX, int dstY, int value, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffineUInt(int dstX, int dstY, unsigned int value, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffineLong(int dstX, int dstY, long value, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffineULong(int dstX, int dstY, unsigned long value, uint16_t col, float ang, int zoomX, int zoomY);
+        void putAffinePrintf(int dstX, int dstY, uint16_t col, float ang, int zoomX, int zoomY, const char* format, ...);            
 
         void testRGB();
         void cls(uint16_t col = 0);
