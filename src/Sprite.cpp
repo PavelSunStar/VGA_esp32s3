@@ -1,532 +1,409 @@
 #include "Sprite.h"
+#include "colorConverter.h"
+#include <new>
+#include <cstring>
+#include <cstdlib>
 
 Sprite::Sprite(VGA_esp32 &vga) : _vga(vga){
 
 }
 
 Sprite::~Sprite(){
-    destroy(); 
+    destroy();
 }
 
 void Sprite::destroy(){
-    if (_buf)   free(_buf);    
-    if (_img)       delete[] _img;
-    if (_line8)     delete[] _line8; 
-    if (_line16)    delete[] _line16; 
+    delete[] _img;
+    free(_buf);
 
-    _buf    = nullptr;
-    _line8  = nullptr;
-    _line16 = nullptr;
-    _img    = nullptr;
-
+    _img     = nullptr;
+    _buf     = nullptr;
+    _format  = ColorDepth::BPP_8;
     _images  = 0;
+    _shift   = 0;
     _created = false;
 }
 
-int Sprite::setImageDimentions(uint16_t image, int width, int height){
-    auto& s = _vga._s;
-    auto& im = _img[image];
-
-    im.width     = width;
-    im.height    = height;
-    im.maxX      = im.width - 1;
-    im.maxY      = im.height - 1;
-    im.cx        = im.width >> 1;
-    im.cy        = im.height >> 1;
-    im.lineSize  = im.width << (s.bpp == ColorDepth::BPP_16 ? 1 : 0);
-    im.size      = im.width * im.height;
-    im.fullSize  = im.lineSize * im.height;
-
-    return im.height;
+static inline uint16_t read16(const uint8_t* p) {
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
 }
 
-bool Sprite::setBufferAddr(int lines){
-    int offset;
-
-    if (_vga._s.bpp == ColorDepth::BPP_8){
-        _line8 = new uint8_t*[lines];
-        if (!_line8) return false;
-
-        uint8_t* buf = (uint8_t*)_buf;        
-        for (int i = 0; i < _images; i++){
-            auto& s = _img[i];
-            offset = s.offsetLine;
-
-            for (int j = 0; j < s.height; j++){
-                _line8[j + offset] = buf;
-                buf += s.width;
-            }
-        }
-    } else {
-        _line16 = new uint16_t*[lines];
-        if (!_line16) return false;
-
-        uint16_t* buf = (uint16_t*)_buf;
-        for (int i = 0; i < _images; i++){
-            auto& s = _img[i];
-            offset = s.offsetLine;
-
-            for (int j = 0; j < s.height; j++){
-                _line16[j + offset] = buf;
-                buf += s.width;
-            }
-        }        
-    }
-
-    return true;
+static inline uint32_t read32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
 
-bool Sprite::create(int width, int height, uint16_t images, bool psRam){
+bool Sprite::loadSprites(const uint8_t* data) {
+    if (!data) return false;
     destroy();
-    if (width <= 1 || height <= 1 || images < 1) return (_created = false);
 
-    _images = images;      
-    _img = new Image[images];
+    uint8_t format = *data++;
+    const uint16_t images = uint16_t(*data++) + 1;
 
-    int lines = 0;     
-    int offset = 0;
-    size_t allSize = 0;
-
-    for (int i = 0; i < _images; i++){
-        lines += setImageDimentions(i, width, height);
-        _img[i].offsetLine = offset;
-        allSize += _img[i].fullSize;
-        offset += _img[i].height;
-    }
-
-    _psRam = psRam;
-    if (!(_buf = _vga.allocateMemory(allSize, _psRam))){
-        destroy(); 
+    // Формат текущего видеорежима.
+    if (_vga._s.bpp == ColorDepth::BPP_8) {
+        _format = 8;
+    } else if (_vga._s.bpp == ColorDepth::BPP_16) {
+        _format = 16;
+    } else {
         return false;
     }
 
-    if (!setBufferAddr(lines)){
+    _shift = (_format == 16);
+
+    // Выделение массива структур.
+    _img = new (std::nothrow) Image[images]{};
+
+    if (!_img) {
         destroy();
         return false;
-    } 
+    }
+
+    _images = images;
+
+    const uint8_t* offsets = data;
+    const uint8_t* pixels  = data + (images << 2);
+
+    size_t size = 0;
+
+    // Первый проход.
+    // Заполнение структур и вычисление размера буфера.
+
+    for (int i = 0; i < images; i++) {
+        auto& im = _img[i];
+
+        const uint8_t* src = pixels + read32(offsets + (i << 2));
+
+        im.width  = read16(src);
+        im.height = read16(src + 2);
+
+        if (!im.width || !im.height) {
+            destroy();
+            return false;
+        }
+
+        // Защита от переполнения int.
+        const uint64_t count = uint64_t(im.width) * im.height;
+
+        const uint64_t bytes = count << _shift;
+
+        if (bytes > 0x7FFFFFFFULL || uint64_t(size) + bytes > 0x7FFFFFFFULL) {
+            destroy();
+            return false;
+        }
+
+        im.maxX         = im.width - 1;
+        im.maxY         = im.height - 1;
+        im.cx           = im.width >> 1;
+        im.cy           = im.height >> 1;
+        im.lineSize     = im.width << _shift;
+        im.size         = int(count);
+        im.fullSize     = int(bytes);
+        im.offset       = size;
+        size += im.fullSize;
+    }
+
+    // Выделение общего буфера.
+    // Приоритет PSRAM, резервный вариант SRAM.
+
+    _buf = _vga.allocateMemory(size, true, true);
+    if (!_buf) {
+        destroy();
+        return false;
+    }
+
+    // Второй проход.
+    // Копирование и преобразование пикселей.
+
+    for (int i = 0; i < images; i++) {
+        const auto& im = _img[i];
+        const uint8_t* src = pixels + read32(offsets + (i << 2)) + 4;
+
+        uint8_t* dst = (uint8_t*)_buf + im.offset;
+
+        if (format == _format) {
+
+            // RGB332 -> RGB332
+            // RGB565 -> RGB565
+
+            memcpy(dst, src, im.fullSize);
+
+        } else if (_format == 8) {
+
+            // RGB565 -> RGB332
+
+            for (int j = 0; j < im.size; j++) {
+                *dst++ = rgb565To332(read16(src));
+                src += 2;
+            }
+
+        } else {
+
+            // RGB332 -> RGB565
+
+            uint16_t* dst16 =
+                reinterpret_cast<uint16_t*>(dst);
+
+            for (int j = 0; j < im.size; j++) {
+                *dst16++ = rgb332To565(*src++);
+            }
+        }
+    }
+
+    // Отладочная информация.
+
+    Serial.println("------------------------------");
+    Serial.printf("Source format: %d bit\n", format);
+    Serial.printf("Buffer format: %d bit\n", _format);
+    Serial.printf("Images: %d\n", _images);
+    Serial.printf("Buffer: %u bytes\n", (unsigned)size);
+    Serial.printf("Metadata: %u bytes\n",
+                  (unsigned)(sizeof(Image) * _images));
+
+    for (int i = 0; i < images; i++) {
+        const auto& im = _img[i];
+
+        Serial.printf(
+            "Image %d: %dx%d, size: %d, offset: %d\n",
+            i,
+            im.width,
+            im.height,
+            im.fullSize,
+            im.offset
+        );
+    }
+
+    Serial.println("------------------------------");
 
     return (_created = true);
 }
 
-void Sprite::image(int x, int y, uint16_t frame, bool getFrame){
-    auto& s = _vga._s;    
-    if (!s.inited || !_created || frame >= _images) return;
-    if (x > s.x1 || y > s.y1) return;  
+void Sprite::putImage(int x, int y, uint8_t index){
+    auto& s = _vga._s;
 
-    Image& im = _img[frame];
+    if (!s.inited || !_created || index >= _images) return;
+    if (x > s.vpX1 || y > s.vpY1) return;
+
+    Image &im = _img[index];
     int xx = x + im.maxX;
     int yy = y + im.maxY;
-    if (xx < s.x0 || yy < s.y0) return;
+    if (xx < s.vpX0 || yy < s.vpY0) return;
+    if (x >= s.vpX0 && y >= s.vpY0 && xx <= s.vpX1 && yy <= s.vpY1){
+        uint8_t* img = (uint8_t*)_buf + im.offset;
+        uint8_t* scr = _shift ? (uint8_t*)&s.bLine16[y][x] : &s.bLine8[y][x];
 
-    if (x >= s.x0 && y >= s.y0 && xx <= s.x1 && yy <= s.y1){
-        int lines = im.height;
-        uint8_t* img = (s.bpp == BPP_16) ? (uint8_t*)&_line16[im.offsetLine][0] : &_line8[im.offsetLine][0];
-        uint8_t* scr = (s.bpp == BPP_16) ? (uint8_t*)&s.bLine16[y][x] : &s.bLine8[y][x];
-
-        const int copyBytes = im.lineSize;
-        const int dstSkip = s.lineSize;
-
-        if (getFrame){
-            while (lines--){
-                memcpy(img, scr, copyBytes);
-                img += copyBytes;
-                scr += dstSkip;
-            }
-        } else {
-            while (lines--){
-                memcpy(scr, img, copyBytes);
-                img += copyBytes;
-                scr += dstSkip;
-            }
+        for (int j = 0; j < im.height; j++){
+            memcpy(scr, img, im.lineSize);
+            img += im.lineSize;
+            scr += s.lineSize;
         }
-    } else { 
-        int sxl = (x  < s.x0 ? (s.x0 - x)  : 0);
-        int sxr = (xx > s.x1 ? (xx - s.x1) : 0);
-        int syu = (y  < s.y0 ? (s.y0 - y)  : 0);
-        int syd = (yy > s.y1 ? (yy - s.y1) : 0);
+    } else {
+        int sl = (x < s.vpX0) ? s.vpX0 - x : 0;
+        int su = (y < s.vpY0) ? s.vpY0 - y : 0;
 
-        int copyX = (im.width - sxl - sxr) << s.shift;
-        int copyY =  im.height - syu - syd;
-        if (copyX <= 0 || copyY <= 0) return;
- 
-        int ioy = im.offsetLine + syu;
-        uint8_t* img = (s.bpp == BPP_16) ? (uint8_t*)&_line16[ioy][sxl] : &_line8[ioy][sxl];
+        x += sl; y += su;
+        if (xx > s.vpX1) xx = s.vpX1;
+        if (yy > s.vpY1) yy = s.vpY1;
+        int copyBytes = (xx - x + 1) << _shift;
 
-        int soy = y + syu; int sox = x + sxl;
-        uint8_t* scr = (s.bpp == BPP_16) ? (uint8_t*)&s.bLine16[soy][sox] : &s.bLine8[soy][sox];
+        uint8_t* img = (uint8_t*)_buf + im.offset + im.lineSize * su + (sl << _shift);
+        uint8_t* scr = _shift ? (uint8_t*)&s.bLine16[y][x] : &s.bLine8[y][x];
 
-        const int imgStep = im.lineSize;
-        const int scrStep = s.lineSize;
-
-        if (getFrame){
-            while (copyY--){
-                memcpy(img, scr, copyX);
-                img += imgStep;
-                scr += scrStep;
-            }  
-        } else {
-            while (copyY--){
-                memcpy(scr, img, copyX);
-                img += imgStep;
-                scr += scrStep;
-            } 
-        }  
-    }
-}
-
-void Sprite::putSprite(int x, int y, uint16_t maskColor, uint16_t frame){
-    auto& s = _vga._s;    
-    if (!s.inited || !_created || frame >= _images) return;
-    if (x > s.x1 || y > s.y1) return;
-
-    Image &im = _img[frame];
-    int xx = x + im.maxX;
-    int yy = y + im.maxY;
-    if (xx < s.x0 || yy < s.y0) return;
-
-    if (x >= s.x0 && y >= s.y0 && xx <= s.x1 && yy <= s.y1){
-        int lines = im.height;  
-        int skip = s.width - im.width;  
-
-        if (s.usePal || s.bpp == BPP_8){
-            uint8_t* img = &_line8[im.offsetLine][0];
-            uint8_t* scr = &s.bLine8[y][x]; 
-
-            while (lines-- > 0){
-                for (int xx = 0; xx < im.width; xx++){
-                    if (*img != maskColor) *scr = *img;
-                    img++;
-                    scr++;
-                }
-                scr += skip;
-            } 
-        } else {
-            uint16_t* img = &_line16[im.offsetLine][0];
-            uint16_t* scr = &s.bLine16[y][x];
-
-            while (lines-- > 0){
-                for (int xx = 0; xx < im.width; xx++){
-                    if (*img != maskColor) *scr = *img;
-                    img++;
-                    scr++;
-                }
-                scr += skip;
-            } 
-        }
-    } else { 
-        int sxl = (x  < s.x0 ? (s.x0 - x)  : 0);
-        int sxr = (xx > s.x1 ? (xx - s.x1) : 0);
-        int syu = (y  < s.y0 ? (s.y0 - y)  : 0);
-        int syd = (yy > s.y1 ? (yy - s.y1) : 0);
-
-        int copyX = im.width  - sxl - sxr;
-        int copyY =  im.height - syu - syd; 
-        if (copyX <= 0 || copyY <= 0) return;   
-        int skipSour = im.width - copyX;
-        int skipScr = s.width - copyX;
-
-        if (s.usePal || s.bpp == BPP_8){
-            uint8_t* img = &_line8[im.offsetLine + syu][sxl];
-            uint8_t* scr = &s.bLine8[y + syu][x + sxl];
-
-            while (copyY-- > 0){
-                for (int xx = 0; xx < copyX; xx++){
-                    if (*img != maskColor) *scr = *img;
-                    img++;
-                    scr++;
-                }
-
-                scr += skipScr;
-                img += skipSour;
-            }   
-        } else {
-            uint16_t* img = &_line16[im.offsetLine + syu][sxl];
-            uint16_t* scr = &s.bLine16[y + syu][x + sxl];
-
-            while (copyY-- > 0){
-                for (int xx = 0; xx < copyX; xx++){
-                    if (*img != maskColor) *scr = *img;
-                    img++;
-                    scr++;
-                }
-
-                scr += skipScr;
-                img += skipSour;
-            } 
+        for (int h = yy - y + 1; h > 0; h--){
+            memcpy(scr, img, copyBytes);
+            img += im.lineSize;
+            scr += s.lineSize;
         }
     }
 }
 
-void Sprite::putAffineSprite(int dstX, int dstY, float ang, int zoomX, int zoomY, uint16_t maskColor, uint8_t frame){
-    auto& s = _vga._s; 
-    if (!s.inited || !_created || frame >= _images) return;
- 
-    Image& im = _img[frame];
-    const int sourW = im.width;
-    const int sourH = im.height;    
+void Sprite::putSprite(int x, int y, uint16_t maskColor, uint8_t index){
+    auto& s = _vga._s;
 
-    _vga._mat = Matrix::make((float)dstX, (float)dstY, 
-                (sourW - 1) * 0.5f, (sourH - 1) * 0.5f, 
-                angle(ang), 
-                percentTo(zoomX), percentTo(zoomY)
-    );
-    
-    _vga._rectMat = Matrix::bounds(_vga._mat, (float)sourW, (float)sourH);
-    int x0 = (int)floorf(_vga._rectMat.sx); // округляет число вниз до ближайшего целого
-    int y0 = (int)floorf(_vga._rectMat.sy);
-    int x1 = (int)ceilf(_vga._rectMat.ex);  // округляет число вверх до ближайшего целого.
-    int y1 = (int)ceilf(_vga._rectMat.ey);  
+    if (!s.inited || !_created || index >= _images) return;
+    if (x > s.vpX1 || y > s.vpY1) return;
 
-    x0 = std::max(x0, s.x0);
-    y0 = std::max(y0, s.y0);
-    x1 = std::min(x1, s.x1 + 1);
-    y1 = std::min(y1, s.y1 + 1);
-    if (x0 >= x1 || y0 >= y1) return;
+    Image &im = _img[index];
+    int xx = x + im.maxX;
+    int yy = y + im.maxY;
+    if (xx < s.vpX0 || yy < s.vpY0) return;
 
-    if (!Matrix::invert(_vga._invMat, _vga._mat)) return; 
-    int row_u = _vga._invMat.a * x0 + _vga._invMat.b * y0 + _vga._invMat.c;
-    int row_v = _vga._invMat.d * x0 + _vga._invMat.e * y0 + _vga._invMat.f;    
+    uint8_t* img = (uint8_t*)_buf + im.offset;
+    int w = im.width;
+    int h = im.height;
 
-    int u, v, sx, sy;
-    if (s.usePal || s.bpp == BPP_8){
-        uint8_t** srcLines = _line8 + im.offsetLine;
-        uint8_t* dstBase   = &s.bLine8[y0][x0];
+    if (x < s.vpX0 || y < s.vpY0 || xx > s.vpX1 || yy > s.vpY1){
+        int sl = (x < s.vpX0) ? s.vpX0 - x : 0;
+        int su = (y < s.vpY0) ? s.vpY0 - y : 0;
+
+        x += sl; y += su;
+        if (xx > s.vpX1) xx = s.vpX1;
+        if (yy > s.vpY1) yy = s.vpY1;
+
+        w = xx - x + 1;
+        h = yy - y + 1;
+        img += im.lineSize * su + (sl << _shift);
+    }
+
+    int w4 = w & ~3;
+
+    if (_shift){
+        uint16_t* src = (uint16_t*)img;
+        uint16_t* scr = &s.bLine16[y][x];
+
+        for (; h > 0; h--){
+            int i = 0;
+            for (; i < w4; i += 4){
+                uint16_t c0 = src[i];
+                uint16_t c1 = src[i + 1];
+                uint16_t c2 = src[i + 2];
+                uint16_t c3 = src[i + 3];
+                if (c0 != maskColor) scr[i] = c0;
+                if (c1 != maskColor) scr[i + 1] = c1;
+                if (c2 != maskColor) scr[i + 2] = c2;
+                if (c3 != maskColor) scr[i + 3] = c3;
+            }
+            for (; i < w; i++){
+                uint16_t c = src[i];
+                if (c != maskColor) scr[i] = c;
+            }
+            src += im.width;
+            scr += s.width;
+        }
+    } else {
+        uint8_t* src = img;
+        uint8_t* scr = &s.bLine8[y][x];
+        uint8_t mask = (uint8_t)maskColor;
+
+        for (; h > 0; h--){
+            int i = 0;
+            for (; i < w4; i += 4){
+                uint8_t c0 = src[i];
+                uint8_t c1 = src[i + 1];
+                uint8_t c2 = src[i + 2];
+                uint8_t c3 = src[i + 3];
+                if (c0 != mask) scr[i] = c0;
+                if (c1 != mask) scr[i + 1] = c1;
+                if (c2 != mask) scr[i + 2] = c2;
+                if (c3 != mask) scr[i + 3] = c3;
+            }
+            for (; i < w; i++){
+                uint8_t c = src[i];
+                if (c != mask) scr[i] = c;
+            }
+            src += im.width;
+            scr += s.width;
+        }
+    }
+}
+
+static inline bool clipAffine(int p, int dp, int maxP, int &l, int &r){
+    if (!dp) return (unsigned)p < (unsigned)maxP;
+
+    int a, b;
+    if (dp > 0){
+        a = (p < 0) ? (-p + dp - 1) / dp : 0;
+        if (p >= maxP) return false;
+        b = (maxP - 1 - p) / dp;
+    } else {
+        dp = -dp;
+        a = (p >= maxP) ? (p - maxP + dp) / dp : 0;
+        if (p < 0) return false;
+        b = p / dp;
+    }
+
+    if (a > l) l = a;
+    if (b < r) r = b;
+    return l <= r;
+}
+
+__attribute__((optimize("O3")))
+void Sprite::putAffineSprite(const Affine2D& m, uint16_t maskColor, uint8_t index){
+    auto& s = _vga._s;
+
+    if (!s.inited || !_created || index >= _images) return;
+
+    Image &im = _img[index];
+    const int iw = im.width;
+    const int ih = im.height;
+    const int sw = s.width;
+
+    RectBounds r = Matrix::bounds(m, iw, ih);
+    int x0 = (int)floorf(r.sx);
+    int y0 = (int)floorf(r.sy);
+    int x1 = (int)ceilf(r.ex) - 1;
+    int y1 = (int)ceilf(r.ey) - 1;
+
+    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
+
+    if (x0 < s.vpX0) x0 = s.vpX0;
+    if (y0 < s.vpY0) y0 = s.vpY0;
+    if (x1 > s.vpX1) x1 = s.vpX1;
+    if (y1 > s.vpY1) y1 = s.vpY1;
+    if (x1 < x0 || y1 < y0) return;
+
+    Affine2DInv inv;
+    if (!Matrix::invert(inv, m)) return;
+
+    const int32_t da = inv.a, db = inv.b;
+    const int32_t dd = inv.d, de = inv.e;
+
+    int32_t sx = da * x0 + db * y0 + inv.c + (da + db) / 2;
+    int32_t sy = dd * x0 + de * y0 + inv.f + (dd + de) / 2;
+
+    const uint8_t* img = (uint8_t*)_buf + im.offset;
+    const int maxU = iw << FP_SHIFT;
+    const int maxV = ih << FP_SHIFT;
+    const int w = x1 - x0 + 1;
+    int h = y1 - y0 + 1;
+
+    if (_shift){
+        const uint16_t* __restrict src = (const uint16_t*)img;
+        uint16_t* __restrict scr = &s.bLine16[y0][x0];
+
+        for (; h > 0; h--){
+            int l = 0, r = w - 1;
+
+            if (clipAffine(sx, da, maxU, l, r) &&
+                clipAffine(sy, dd, maxV, l, r)){
+
+                int32_t u = sx + da * l;
+                int32_t v = sy + dd * l;
+
+                #pragma GCC unroll 4
+                for (int i = l; i <= r; i++){
+                    uint16_t c = src[(v >> FP_SHIFT) * iw + (u >> FP_SHIFT)];
+                    if (c != maskColor) scr[i] = c;
+                    u += da; v += dd;
+                }
+            }
+
+            sx += db; sy += de;
+            scr += sw;
+        }
+    } else {
+        const uint8_t* __restrict src = img;
+        uint8_t* __restrict scr = &s.bLine8[y0][x0];
         const uint8_t mask = (uint8_t)maskColor;
 
-        while (y0++ < y1){
-            uint8_t* dst = dstBase;
-            int32_t u = row_u;
-            int32_t v = row_v;
+        for (; h > 0; h--){
+            int l = 0, r = w - 1;
 
-            for (int x = x0; x < x1; x++){
-                int sx = u >> FP_SHIFT;
-                int sy = v >> FP_SHIFT;
+            if (clipAffine(sx, da, maxU, l, r) &&
+                clipAffine(sy, dd, maxV, l, r)){
 
-                if ((unsigned)sx < (unsigned)sourW &&
-                    (unsigned)sy < (unsigned)sourH)
-                {
-                    uint8_t* srcRow = srcLines[sy];
-                    uint8_t col = srcRow[sx];
-                    if (col != mask) *dst = col;
+                int32_t u = sx + da * l;
+                int32_t v = sy + dd * l;
+
+                #pragma GCC unroll 4
+                for (int i = l; i <= r; i++){
+                    uint8_t c = src[(v >> FP_SHIFT) * iw + (u >> FP_SHIFT)];
+                    if (c != mask) scr[i] = c;
+                    u += da; v += dd;
                 }
-
-                ++dst;
-                u += _vga._invMat.a;
-                v += _vga._invMat.d;
             }
 
-            dstBase += s.width;
-            row_u   += _vga._invMat.b;
-            row_v   += _vga._invMat.e;
-        }  
-    } else {
-        uint16_t** sour = _line16 + im.offsetLine;
-        uint16_t* dest = &s.bLine16[y0][x0];
-
-        while (y0++ < y1){
-            uint16_t* dst = dest;
-            u = row_u;
-            v = row_v;
-
-            for (int x = x0; x < x1; x++){
-                sx = u >> FP_SHIFT;
-                sy = v >> FP_SHIFT;
-
-                if ((unsigned)sx < (unsigned)sourW && (unsigned)sy < (unsigned)sourH){
-                    uint16_t col = sour[sy][sx];
-                    if (col != maskColor) *dst = col;
-                }
-
-                dst++;
-                u += _vga._invMat.a;
-                v += _vga._invMat.d;                
-            }
-
-            dest += s.width;
-            row_u   += _vga._invMat.b;
-            row_v   += _vga._invMat.e;            
+            sx += db; sy += de;
+            scr += sw;
         }
     }
-}    
-
-/*
-// Draw preconverted RGB332 or RGB565 sprites directly to the framebuffer.
-void Sprite::putBankSprite(int x, int y, const BankSprite& sp, int maskColor) {
-    auto& s = _vga._s;
-    if (!s.inited || !sp.pixels || !sp.width || !sp.height || s.usePal) return;
-    const bool mode8 = (s.bpp == ColorDepth::BPP_8);
-    const bool mode16 = (s.bpp == ColorDepth::BPP_16);
-    if ((!mode8 && !mode16) || (mode8 && sp.format != 3) ||
-        (mode16 && sp.format != 7)) return;
-    const int w = sp.width, h = sp.height;
-    const size_t bpp = mode16 ? 2u : 1u;
-    if ((size_t)w * h > SIZE_MAX / bpp || sp.size < (size_t)w * h * bpp) return;
-    const int64_t right = (int64_t)x + w, bottom = (int64_t)y + h;
-    if (right <= s.x0 || bottom <= s.y0 || x > s.x1 || y > s.y1) return;
-    const int dx0 = x < s.x0 ? s.x0 : x;
-    const int dy0 = y < s.y0 ? s.y0 : y;
-    const int dx1 = right > (int64_t)s.x1 + 1 ? s.x1 + 1 : (int)right;
-    const int dy1 = bottom > (int64_t)s.y1 + 1 ? s.y1 + 1 : (int)bottom;
-    if (dx0 >= dx1 || dy0 >= dy1) return;
-    const int sx0 = dx0 - x, sy0 = dy0 - y;
-    const int copyW = dx1 - dx0, copyH = dy1 - dy0;
-    const bool masked = (maskColor >= 0 && maskColor <= (mode8 ? 255 : 65535));
-
-    if (mode8) {
-        if (!s.bLine8) return;
-        for (int row = 0; row < copyH; ++row) {
-            const uint8_t* src = sp.pixels + (size_t)(sy0 + row) * w + sx0;
-            uint8_t* dst = &s.bLine8[dy0 + row][dx0];
-            if (!masked) memcpy(dst, src, copyW);
-            else for (int i = 0; i < copyW; ++i)
-                if (src[i] != (uint8_t)maskColor) dst[i] = src[i];
-        }
-    } else {
-        if (!s.bLine16) return;
-        // The caller supplies a RGB332 color key (0..255), not RGB565.
-        const uint16_t mask565 = masked ? RGB332to565((uint8_t)maskColor) : 0;
-        for (int row = 0; row < copyH; ++row) {
-            const uint16_t* src = (const uint16_t*)sp.pixels + (size_t)(sy0 + row) * w + sx0;
-            uint16_t* dst = &s.bLine16[dy0 + row][dx0];
-            if (!masked) memcpy(dst, src, (size_t)copyW * sizeof(uint16_t));
-            else for (int i = 0; i < copyW; ++i)
-                if (src[i] != mask565) dst[i] = src[i];
-        }
-    }
-}
-    */
-
-bool Sprite::load(const uint8_t* buffer,
-                  uint16_t frame){
-
-    if (!_created || !buffer ||
-        frame >= _images)
-        return false;
-
-    auto& im = _img[frame];
-
-    void* dst = nullptr;
-
-    if (_line8){
-        dst = _line8[im.offsetLine];
-    }
-    else if (_line16){
-        dst = _line16[im.offsetLine];
-    }
-
-    if (!dst) return false;
-
-    memcpy(dst, buffer, im.fullSize);
-
-    return true;
-}    
-
-bool Sprite::createScaled(
-    const Sprite& source,
-    int width,
-    int height,
-    uint16_t frame,
-    bool psRam){
-
-    // Проверяем исходный спрайт
-    if (!source._created)
-        return false;
-
-    if (frame >= source._images)
-        return false;
-
-    if (width < 2 || height < 2)
-        return false;
-
-    // Нельзя создавать спрайт из самого себя:
-    // create() удалит исходный буфер
-    if (this == &source)
-        return false;
-
-    // Оба спрайта должны работать
-    // с одним VGA
-    if (&_vga != &source._vga)
-        return false;
-
-    const auto& src = source._img[frame];
-
-    int srcW = src.width;
-    int srcH = src.height;
-
-    // Создаём готовый масштабированный спрайт
-    if (!create(width, height, 1, psRam))
-        return false;
-
-    // Fixed point 16.16
-    uint32_t stepX =
-        ((uint32_t)srcW << 16) / width;
-
-    uint32_t stepY =
-        ((uint32_t)srcH << 16) / height;
-
-    uint32_t sy = 0;
-
-    // ======================================
-    // RGB332 / 8 BIT
-    // ======================================
-
-    if (_line8 && source._line8){
-
-        for (int y = 0; y < height; y++){
-
-            const uint8_t* s =
-                source._line8[
-                    src.offsetLine + (sy >> 16)
-                ];
-
-            uint8_t* d = _line8[y];
-
-            uint32_t sx = 0;
-
-            for (int x = 0; x < width; x++){
-
-                *d++ = s[sx >> 16];
-
-                sx += stepX;
-            }
-
-            sy += stepY;
-        }
-
-        return true;
-    }
-
-    // ======================================
-    // RGB565 / 16 BIT
-    // ======================================
-
-    if (_line16 && source._line16){
-
-        for (int y = 0; y < height; y++){
-
-            const uint16_t* s =
-                source._line16[
-                    src.offsetLine + (sy >> 16)
-                ];
-
-            uint16_t* d = _line16[y];
-
-            uint32_t sx = 0;
-
-            for (int x = 0; x < width; x++){
-
-                *d++ = s[sx >> 16];
-
-                sx += stepX;
-            }
-
-            sy += stepY;
-        }
-
-        return true;
-    }
-
-    destroy();
-
-    return false;
 }

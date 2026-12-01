@@ -13,6 +13,13 @@
 #define LUT_SIZE 360
 #define ALIGN_UP(size, align)(((size) + ((align) - 1)) & ~((align) - 1))
 
+static constexpr int   FP_SHIFT     = 16;
+static constexpr int   FP_ONE       = 1 << FP_SHIFT;
+static constexpr int   HALF         = 1 << (FP_SHIFT - 1);
+static constexpr float deg_to_rad   = 0.01745329251994329577f; // π / 180
+static inline    float angle(float deg)         { return (fmodf(deg, 360.0f) * deg_to_rad);}
+static constexpr float percentTo(uint16_t p)    { return p * 0.01f; }
+
 enum ColorDepth : uint8_t {
     BPP_8  = 8,
     BPP_16 = 16
@@ -53,6 +60,7 @@ struct Mode {
     int vRes, vFront, vSync, vBack, vPol;
 };
 
+/*
 enum ScreenMode : uint8_t {
     Mode160x120,
     Mode160x200,
@@ -82,10 +90,94 @@ enum ScreenMode : uint8_t {
     Mode800x560,
     Mode800x600
 };
+*/
 
-inline Mode MODE320x240_60Hz = {12587500, 320, 8, 48, 24, 0, 240, 10, 2, 33, 0};
-inline Mode MODE640x480_60Hz = {25000000, 640, 16, 96, 48, 0, 480, 12, 2, 35, 0};
+enum ScreenMode {
+    // 640x480 @ 60Hz
+    Mode640x480,
+    Mode320x240,
+    Mode160x120,
 
+    // 800x600 @ 60Hz
+    Mode800x600,
+    Mode400x300,
+    Mode200x150,
+
+    // 512x384 @ 60Hz
+    Mode512x384_60Hz,
+    Mode256x192_60Hz,
+    Mode128x96_60Hz,
+
+    // 512x384 @ 77Hz
+    Mode512x384_77Hz,
+    Mode256x192_77Hz,
+    Mode128x96_77Hz,
+
+    // 640x400 @ 60Hz
+    Mode640x400_60Hz,
+    Mode320x200_60Hz,
+    Mode160x100_60Hz,
+
+    // 640x400 @ 70Hz
+    Mode640x400_70Hz,
+    Mode320x200_70Hz,
+    Mode160x100_70Hz,
+
+    // 720x400 @ 60Hz
+    Mode720x400_60Hz,
+    Mode360x200_60Hz,
+    Mode180x100_60Hz,
+
+    // 720x400 @ 72Hz
+    Mode720x400_72Hz,
+    Mode360x200_72Hz,
+    Mode180x100_72Hz,
+
+    // 640x350 @ 70Hz
+    Mode640x350_70Hz,
+    Mode320x175_70Hz,
+    Mode160x87_70Hz,
+
+    // 768x576 @ 51Hz
+    Mode768x576_51Hz,
+    Mode384x288_51Hz,
+    Mode192x144_51Hz,
+
+    // 1024x768 @ 60Hz
+    Mode1024x768_60Hz,
+    Mode512x384_XGA_60Hz,
+    Mode256x192_XGA_60Hz,
+
+    // 768x576 @ 60Hz
+    Mode768x576_60Hz,
+    Mode384x288_60Hz,
+    Mode192x144_60Hz,
+
+    ScreenModeCount
+};
+
+// Standard modes
+inline Mode MODE320x240_60Hz  = {12587500,  320,  8,  48,  24, 0, 240, 10, 2, 33, 0};
+inline Mode MODE640x480_60Hz  = {25000000,  640, 16,  96,  48, 0, 480, 12, 2, 35, 0};
+inline Mode MODE800x600_60Hz  = {40000000,  800, 40, 128,  88, 1, 600,  1, 4, 23, 1};
+
+// Original extended modes
+inline Mode MODE512x384_77Hz  = {20000000,  512,  8,  62,  42, 0, 384,  1, 5, 26, 0};
+inline Mode MODE640x400_70Hz  = {25000000,  640, 16,  96,  48, 0, 400, 12, 2, 35, 1};
+inline Mode MODE720x400_72Hz  = {30000000,  720, 36,  72, 108, 0, 400,  1, 3, 42, 1};
+
+// Reduced pixel clock
+inline Mode MODE512x384_60Hz  = {15575040,  512,  8,  62,  42, 0, 384,  1, 5, 26, 0};
+inline Mode MODE640x400_60Hz  = {21552000,  640, 16,  96,  48, 0, 400, 12, 2, 35, 1};
+inline Mode MODE720x400_60Hz  = {25047360,  720, 36,  72, 108, 0, 400,  1, 3, 42, 1};
+
+// New extended modes
+inline Mode MODE640x350_70Hz  = {25000000,  640, 16,  96,  48, 1, 350, 37, 2, 60, 0};
+inline Mode MODE768x576_51Hz  = {30000000,  768, 24,  80, 104, 0, 576,  1, 3, 17, 0};
+inline Mode MODE1024x768_60Hz = {65000000, 1024,  8, 176,  56, 0, 768,  0, 8, 41, 0};
+
+// Additional experimental mode
+inline Mode MODE768x576_60Hz  = {34960320,  768, 24,  80, 104, 0, 576,  1, 3, 17, 0};
 
 static const int scaleMul[] = {1, 2, 4};
 
@@ -120,10 +212,10 @@ struct Screen {
     int         fullSize = 0;
 
     // Viewport
-    int         x0       = 0;
-    int         y0       = 0;
-    int         x1       = 0;
-    int         y1       = 0;
+    int vpX0 = 0;
+    int vpX1 = 0;
+    int vpY0 = 0;
+    int vpY1 = 0;
 };
 
 struct BackGround{
@@ -155,7 +247,6 @@ struct Image{
     int size        = 0;
     int fullSize    = 0;
     int offset      = 0;
-    int offsetLine  = 0;    
 };
 
 struct Font_Struct{

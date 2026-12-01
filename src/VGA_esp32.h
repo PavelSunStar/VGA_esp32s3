@@ -2,17 +2,21 @@
 
 #include <Arduino.h>
 #include "esp_lcd_panel_rgb.h"
-#include "structures.h"
-#include "colorConverter.h"
-#include "Matrix.h"
+
 #include "fonts/font_def.h"
-#include "VGA_Math.h"
+#include "structures.h"
+#include "Matrix.h"
+//#include "colorConverter.h"
+
+
+//#include "VGA_Math.h"
 
 class VGA_esp32{
     public:
-        int ISRCore() const { return _isrCore; }
         VGA_esp32();
         ~VGA_esp32();    
+
+        int ISRCore() const { return _isrCore; }
 
         //Screen 
         void* Buf()         { return _s.fb1;    }
@@ -30,18 +34,24 @@ class VGA_esp32{
         float FPS()         { updateFPS(); return _f.fps; }
         uint32_t Frame()    { return _f.frame; }
 
+        static const char* getMemoryType(const void* ptr);
+        void* allocateMemory(size_t size, bool psram, bool fallback);
 
-        bool init(ScreenMode m = ScreenMode::Mode640x480, ColorDepth cd = ColorDepth::BPP_8, bool usePal = false, bool dBuff = false);
-        void* allocateMemory(size_t size, bool psram);
+        bool init(ScreenMode m = ScreenMode::Mode640x480, ColorDepth cd = ColorDepth::BPP_8, bool usePal = false, bool dBuff = false);        
         void swap();
+
+        void printPerformance();
+/*
+        // Scroll
+        void scrollY(int y);
 
         // Back ground
         bool loadBG(const uint8_t* buffer);
         bool initBG(uint16_t width, uint16_t height);
         void drawBG(int offsetx = 0, int offsety = 0, int height = -1);
-
+*/
         // Palette
-        void setPalCol(uint8_t index, uint8_t r, uint8_t g, uint8_t b);
+        void setPalette(uint8_t index, uint8_t r, uint8_t g, uint8_t b);
 
         // Font
         bool loadFont(const uint8_t* data);
@@ -138,6 +148,7 @@ class VGA_esp32{
 
     private:
         volatile int _isrCore = -1;
+        
         friend class Sprite;
 
         void updateFPS();
@@ -183,5 +194,5 @@ class VGA_esp32{
         
         Affine2D _mat;
         RectBounds _rectMat;  
-        Affine2DInv _invMat;         
+        Affine2DInv _invMat;      
 };

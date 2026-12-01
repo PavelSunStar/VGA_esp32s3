@@ -1,47 +1,125 @@
 #pragma once
 
 #include "VGA_esp32.h"
-//#include <SpriteBank.h>
+#include "Matrix.h"
 
 class Sprite{
     public:
         Sprite(VGA_esp32 &vga);
         ~Sprite();
 
-        bool create(int width, int height, uint16_t images = 1, bool psRam = true);
-        bool load(const uint8_t* buffer, uint16_t frame = 0);
+        bool loadSprites(const uint8_t* data);
 
-        inline void putImage(int x, int y, uint16_t frame = 0){ image(x, y, frame, false); }
-        inline void getImage(int x, int y, uint16_t frame = 0){ image(x, y, frame, true);  }
-        void putSprite(int x, int y, uint16_t maskColor, uint16_t frame);
-        bool createScaled(const Sprite& source, int width, int height, uint16_t frame = 0, bool psRam = true);
-/*
-        // Draw unpacked RGB332 sprite directly into VGA framebuffer.
-        // maskColor < 0 disables transparency; otherwise skips RGB332 index.
-        void putBankSprite(int x, int y, const BankSprite& sprite, int maskColor = -1);
-        inline void putBankSprite(int x, int y, const SpriteBank& bank, uint16_t id, int maskColor = -1) {
-            const BankSprite* sp = bank.get(id);
-            if (sp) putBankSprite(x, y, *sp, maskColor);
+        void putImage(int x, int y, uint8_t index);
+        void putSprite(int x, int y, uint16_t maskColor, uint8_t index);
+        void putAffineSprite(const Affine2D& m, uint16_t maskColor, uint8_t index);
+
+        // Image information
+        inline uint16_t Width(uint8_t index = 0){
+            return (_created && index < _images) ? _img[index].width : 0;
         }
-*/
-        void putAffineSprite(int dstX, int dstY, float ang = 0, int zoomX = 100, int zoomY = 100, uint16_t maskColor = 0, uint8_t frame = 0);
+
+        inline uint16_t Height(uint8_t index = 0){
+            return (_created && index < _images) ? _img[index].height : 0;
+        }
+
+        inline uint16_t Count(){
+            return _images;
+        }
+
+        inline uint8_t Format(){
+            return _format;
+        }
+
+        // Custom pivot and shear
+        inline void putAffineSprite(int x, int y, float cx, float cy,
+                                    float ang, int zx, int zy, int shx, int shy,
+                                    uint16_t maskColor, uint8_t index){
+            if (!_created || index >= _images || !zx || !zy) return;
+
+            Affine2D m = Matrix::make(x, y, cx, cy, angle(ang),
+                                      zx * 0.01f, zy * 0.01f,
+                                      shx * 0.01f, shy * 0.01f);
+            putAffineSprite(m, maskColor, index);
+        }
+
+        // Automatic center
+        inline void putAffineSprite(int x, int y, float ang, int zx, int zy,
+                                    int shx, int shy, uint16_t maskColor, uint8_t index){
+            if (!_created || index >= _images) return;
+
+            Image &im = _img[index];
+            putAffineSprite(x, y, im.width * 0.5f, im.height * 0.5f,
+                            ang, zx, zy, shx, shy, maskColor, index);
+        }
+
+        // Rotation and independent scaling
+        inline void putAffineSprite(int x, int y, float ang, int zx, int zy,
+                                    uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, ang, zx, zy, 0, 0, maskColor, index);
+        }
+
+        // Rotation
+        inline void putRotateSprite(int x, int y, float ang,
+                                    uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, ang, 100, 100, maskColor, index);
+        }
+
+        // Uniform scaling
+        inline void putZoomSprite(int x, int y, int zoom,
+                                  uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, zoom, zoom, maskColor, index);
+        }
+
+        // Independent scaling
+        inline void putZoomSprite(int x, int y, int zx, int zy,
+                                  uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, zx, zy, maskColor, index);
+        }
+
+        // Rotation and scaling
+        inline void putRotateZoomSprite(int x, int y, float ang, int zoom,
+                                        uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, ang, zoom, zoom, maskColor, index);
+        }
+
+        // Horizontal mirror
+        inline void putMirrorXSprite(int x, int y, uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, -100, 100, maskColor, index);
+        }
+
+        // Vertical mirror
+        inline void putMirrorYSprite(int x, int y, uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, 100, -100, maskColor, index);
+        }
+
+        // Horizontal and vertical mirror
+        inline void putMirrorXYSprite(int x, int y, uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, -100, -100, maskColor, index);
+        }
+
+        // Shear
+        inline void putShearSprite(int x, int y, int shx, int shy,
+                                   uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, 100, 100, shx, shy, maskColor, index);
+        }
+
+        // Shear and scaling
+        inline void putShearSprite(int x, int y, int zx, int zy, int shx, int shy,
+                                   uint16_t maskColor, uint8_t index){
+            putAffineSprite(x, y, 0, zx, zy, shx, shy, maskColor, index);
+        }
 
     private:
+        Image*      _img = {};
+        void*       _buf = nullptr;
+
+        bool        _created = false;
+        uint8_t     _format = 0;
+        uint16_t    _images = 0;
+        uint8_t     _shift = 0;
+
         void destroy();
-        int setImageDimentions(uint16_t image, int width, int height);
-        bool setBufferAddr(int lines);
-        void image(int x, int y, uint16_t frame = 0, bool getFrame = false);
 
-        bool    _created  = false;
-        uint16_t _images = 0;
-
-        Image*  _img = {};
-
-        // Buffer
-        bool        _psRam  = true;
-        void*       _buf    = nullptr;
-        uint16_t**  _line16 = nullptr;
-        uint8_t**   _line8  = nullptr;
-        
-        VGA_esp32 &_vga;        
+        VGA_esp32 &_vga;
 };
