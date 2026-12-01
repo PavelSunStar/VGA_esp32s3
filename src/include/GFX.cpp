@@ -202,43 +202,19 @@ void VGA_esp32::testRGB(){
     }
 }
 
-/*
-void VGA_esp32::cls(uint16_t col){
-    uint32_t color = (uint32_t)col;
-    if (_s.bpp == ColorDepth::BPP_8) color |= color << 8;
-    color |= color << 16;
-
-    int pixels = _s.lineSize >> 2;
-    uint32_t* buf = (uint32_t*)_s.tmpBuf;
-    uint32_t* savePos = buf;
-
-    while (pixels-- > 0) *buf++ = color;
-    memcpy(buf, savePos, _sp.copyBytes);
-    buf += (_sp.copyBytes >> 2);
-    memcpy(buf, savePos, _sp.copyBytes2x);
-
-    int lines = _s.height >> 2;
-    uint8_t* dst = (uint8_t*)_s.fb0;
-    while (lines-- > 0){
-        memcpy(dst, _s.tmpBuf, _sp.copyBytes4x);
-        dst += _sp.copyBytes4x;
-    }
-}
-*/
-
 void VGA_esp32::cls(uint16_t col){
     auto& s = _s;
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
-        memset(s.bLine8[0], (uint8_t)col, s.size);
-    } else {
-        uint16_t* scr = (uint16_t*)s.bLine16[0];
+    if (!s.inited) return;
 
+    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        memset(s.fb1, (uint8_t)col, s.size);
+    } else {
         if ((uint8_t)col == (uint8_t)(col >> 8)){
-            memset(scr, col , s.fullSize);
+            memset(s.fb1, col, s.fullSize);
         } else {
-            int size = 0;
-            uint16_t* cpy = scr;
-            while (size++ < s.width) *scr++ = col;
+            uint16_t* cpy;
+            uint16_t* scr = cpy = (uint16_t*)s.fb1;
+            for (int i = 0; i < s.width; i++) *scr++ = col;
 
             int dummy = 1; 
             int lines = s.maxY;  
@@ -265,9 +241,8 @@ void VGA_esp32::cls(uint16_t col){
 
 uint16_t VGA_esp32::getPixel(int x, int y){
     auto& s = _s;
-
     if (!s.inited) return 0;
-    if (x < s.x0 || y < s.y0 || x > s.x1 ||  y > s.y1) return 0;
+    if (x < s.vpX0 || y < s.vpY0 || x > s.vpX1 ||  y > s.vpY1) return 0;
 
     if (s.usePal || s.bpp == ColorDepth::BPP_8){
         return (uint16_t)s.bLine8[y][x];
@@ -280,7 +255,7 @@ void VGA_esp32::putPixel(int x, int y, uint16_t col){
     auto& s = _s;
 
     if (!s.inited) return;
-    if (x < s.x0 || y < s.y0 || x > s.x1 ||  y > s.y1) return;
+    if (x < s.vpX0 || y < s.vpY0 || x > s.vpX1 ||  y > s.vpY1) return;
 
     if (s.usePal || s.bpp == ColorDepth::BPP_8){
         s.bLine8[y][x] = (uint8_t)col;
@@ -293,13 +268,13 @@ void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
     auto& s = _s;
 
     if (!s.inited) return;
-    if (y < s.y0 || y > s.y1) return;
+    if (y < s.vpY0 || y > s.vpY1) return;
 
     if (x0 > x1) std::swap(x0, x1);
-    if (x0 > s.x1 || x1 < s.x0) return;
+    if (x0 > s.vpX1 || x1 < s.vpX0) return;
 
-    x0 = std::max(s.x0, x0);
-    x1 = std::min(s.x1, x1);
+    x0 = std::max(s.vpX0, x0);
+    x1 = std::min(s.vpX1, x1);
 
     int count = x1 - x0 + 1;
 
@@ -312,7 +287,7 @@ void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
             memset(scr, (uint8_t)col, count << 1);
         } else {
             while (count-- > 0)
-                *scr++ = col;       // <-- именно uint16_t col
+                *scr++ = col;       
         }
     }
 }
@@ -326,12 +301,12 @@ void VGA_esp32::vLine(int x, int y0, int y1, uint16_t col){
     auto& s = _s;
     if (!s.inited) return;
 
-    if (x < s.x0 || x > s.x1) return;
+    if (x < s.vpX0 || x > s.vpX1) return;
     if (y0 > y1) std::swap(y0, y1);
-    if (y0 > s.y1 || y1 < s.y0) return;
+    if (y0 > s.vpY1 || y1 < s.vpY0) return;
 
-    y0 = std::max(s.y0, y0);
-    y1 = std::min(s.y1, y1);
+    y0 = std::max(s.vpY0, y0);
+    y1 = std::min(s.vpY1, y1);
 
     if (s.usePal || s.bpp == ColorDepth::BPP_8)    {
         uint8_t color = (uint8_t)col;
@@ -362,7 +337,7 @@ void VGA_esp32::rect(int x0, int y0, int x1, int y1, uint16_t col){
     if (!s.inited) return;
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
-    if (x0 > s.x1 || y0 > s.y1 || x1 < s.x0 || y1 < s.y0) return;
+    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
 
     if (x0 == x1 && y0 == y1){
         putPixel(x0, y0, col);
@@ -379,7 +354,7 @@ void VGA_esp32::rect(int x0, int y0, int x1, int y1, uint16_t col){
         return;
     }
 
-    if (x0 >= s.x0 && y0 >= s.y0 && x1 <= s.x1 && y1 <= s.y1){
+    if (x0 >= s.vpX0 && y0 >= s.vpY0 && x1 <= s.vpX1 && y1 <= s.vpY1){
         int sizeX = x1 - x0 + 1;
         int sizeY = y1 - y0 - 1;        
         int skip1 = x1 - x0; 
@@ -431,7 +406,7 @@ void VGA_esp32::fillRect(int x0, int y0, int x1, int y1, uint16_t col){
     if (!s.inited) return;
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
-    if (x0 > s.x1 || y0 > s.y1 || x1 < s.x0 || y1 < s.y0) return;
+    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
 
     if (x0 == x1 && y0 == y1){
         putPixel(x0, y0, col);
@@ -448,10 +423,10 @@ void VGA_esp32::fillRect(int x0, int y0, int x1, int y1, uint16_t col){
         return;
     }
 
-    x0 = std::max(x0, s.x0);
-    x1 = std::min(x1, s.x1);
-    y0 = std::max(y0, s.y0);
-    y1 = std::min(y1, s.y1);
+    x0 = std::max(x0, s.vpX0);
+    x1 = std::min(x1, s.vpX1);
+    y0 = std::max(y0, s.vpY0);
+    y1 = std::min(y1, s.vpY1);
 
     // Весь framebuffer
     if (x0 == 0 && y0 == 0 && x1 == s.maxX && y1 == s.maxY){
@@ -511,10 +486,10 @@ void VGA_esp32::line(int x0, int y0, int x1, int y1, uint16_t col){
     }
 
     // Если линия полностью вне экрана
-    if ((x0 < s.x0 && x1 < s.x0) ||
-        (x0 > s.x1 && x1 > s.x1) ||
-        (y0 < s.y0 && y1 < s.y0) ||
-        (y0 > s.y1 && y1 > s.y1)) return;
+    if ((x0 < s.vpX0 && x1 < s.vpX0) ||
+        (x0 > s.vpX1 && x1 > s.vpX1) ||
+        (y0 < s.vpY0 && y1 < s.vpY0) ||
+        (y0 > s.vpY1 && y1 > s.vpY1)) return;
 
     int dx = abs(x1 - x0);
     int dy = abs(y1 - y0);
@@ -526,8 +501,8 @@ void VGA_esp32::line(int x0, int y0, int x1, int y1, uint16_t col){
         uint8_t color = (uint8_t)col;
 
         while (true){
-            if (x0 >= s.x0 && x0 <= s.x1 &&
-                y0 >= s.y0 && y0 <= s.y1)
+            if (x0 >= s.vpX0 && x0 <= s.vpX1 &&
+                y0 >= s.vpY0 && y0 <= s.vpY1)
                 s.bLine8[y0][x0] = color;
 
             if (x0 == x1 && y0 == y1) break;
@@ -547,8 +522,8 @@ void VGA_esp32::line(int x0, int y0, int x1, int y1, uint16_t col){
 
     } else {
         while (true){
-            if (x0 >= s.x0 && x0 <= s.x1 &&
-                y0 >= s.y0 && y0 <= s.y1)
+            if (x0 >= s.vpX0 && x0 <= s.vpX1 &&
+                y0 >= s.vpY0 && y0 <= s.vpY1)
                 s.bLine16[y0][x0] = col;
 
             if (x0 == x1 && y0 == y1) break;
@@ -654,16 +629,16 @@ void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
     }
 
     // Круг полностью вне clipping area
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     int x = 0;
     int y = r;
     int d = 1 - r;
 
     // Быстрый путь: весь круг внутри clipping
-    if (xc - r >= s.x0 && xc + r <= s.x1 &&
-        yc - r >= s.y0 && yc + r <= s.y1){
+    if (xc - r >= s.vpX0 && xc + r <= s.vpX1 &&
+        yc - r >= s.vpY0 && yc + r <= s.vpY1){
 
         if (s.usePal || s.bpp == ColorDepth::BPP_8){
             uint8_t color = (uint8_t)col;
@@ -748,8 +723,8 @@ void VGA_esp32::fillCircle(int xc, int yc, int r, uint16_t col){
         return;
     }
 
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     int x = 0;
     int y = r;
@@ -826,7 +801,7 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
 
-    if (x0 > s.x1 || y0 > s.y1 || x1 < s.x0 || y1 < s.y0) return;
+    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
 
     int w = x1 - x0;
     int h = y1 - y0;
@@ -858,8 +833,8 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
     int y = r;
     int d = 1 - r;
 
-    bool inside = x0 >= s.x0 && y0 >= s.y0 &&
-                  x1 <= s.x1 && y1 <= s.y1;
+    bool inside = x0 >= s.vpX0 && y0 >= s.vpY0 &&
+                  x1 <= s.vpX1 && y1 <= s.vpY1;
 
     if (inside){
         if (s.usePal || s.bpp == ColorDepth::BPP_8){
@@ -944,7 +919,7 @@ void VGA_esp32::fillRoundRect(int x0, int y0, int x1, int y1, int r, uint16_t co
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
 
-    if (x0 > s.x1 || y0 > s.y1 || x1 < s.x0 || y1 < s.y0) return;
+    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
 
     int w = x1 - x0;
     int h = y1 - y0;
@@ -1016,8 +991,8 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
     }
 
     // Полностью вне clipping
-    if (xc + rx < s.x0 || xc - rx > s.x1 ||
-        yc + ry < s.y0 || yc - ry > s.y1) return;
+    if (xc + rx < s.vpX0 || xc - rx > s.vpX1 ||
+        yc + ry < s.vpY0 || yc - ry > s.vpY1) return;
 
     int64_t rx2 = (int64_t)rx * rx;
     int64_t ry2 = (int64_t)ry * ry;
@@ -1031,8 +1006,8 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
     int64_t p = ry2 - rx2 * ry + (rx2 >> 2);
 
     bool inside =
-        xc - rx >= s.x0 && xc + rx <= s.x1 &&
-        yc - ry >= s.y0 && yc + ry <= s.y1;
+        xc - rx >= s.vpX0 && xc + rx <= s.vpX1 &&
+        yc - ry >= s.vpY0 && yc + ry <= s.vpY1;
 
     if (inside){
         if (s.usePal || s.bpp == ColorDepth::BPP_8){
@@ -1184,8 +1159,8 @@ void VGA_esp32::fillEllipse(int xc, int yc, int rx, int ry, uint16_t col){
         return;
     }
 
-    if (xc + rx < s.x0 || xc - rx > s.x1 ||
-        yc + ry < s.y0 || yc - ry > s.y1) return;
+    if (xc + rx < s.vpX0 || xc - rx > s.vpX1 ||
+        yc + ry < s.vpY0 || yc - ry > s.vpY1) return;
 
     int64_t rx2 = (int64_t)rx * rx;
     int64_t ry2 = (int64_t)ry * ry;
@@ -1224,8 +1199,8 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
         return;
     }
 
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     startAngle %= 360;
     endAngle %= 360;
@@ -1268,8 +1243,8 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
     };
 
     bool inside =
-        xc - r >= s.x0 && xc + r <= s.x1 &&
-        yc - r >= s.y0 && yc + r <= s.y1;
+        xc - r >= s.vpX0 && xc + r <= s.vpX1 &&
+        yc - r >= s.vpY0 && yc + r <= s.vpY1;
 
     int x = 0;
     int y = r;
@@ -1373,8 +1348,8 @@ void VGA_esp32::pie(int xc, int yc, int r, int startAngle, int endAngle, uint16_
     }
 
     // Полностью вне clipping
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     startAngle %= 360;
     endAngle %= 360;
@@ -1416,8 +1391,8 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
         return;
     }
 
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     startAngle %= 360;
     endAngle %= 360;
@@ -1488,8 +1463,8 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
         int32_t ex = (int32_t)roundf(cosf(r1) * SCALE);
         int32_t ey = (int32_t)roundf(sinf(r1) * SCALE);
 
-        int ya = std::max(yc - r, s.y0);
-        int yb = std::min(yc + r, s.y1);
+        int ya = std::max(yc - r, s.vpY0);
+        int yb = std::min(yc + r, s.vpY1);
 
         for (int py = ya; py <= yb; py++){
 
@@ -1503,8 +1478,8 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
             int left  = xc - xr;
             int right = xc + xr;
 
-            if (left < s.x0) left = s.x0;
-            if (right > s.x1) right = s.x1;
+            if (left < s.vpX0) left = s.vpX0;
+            if (right > s.vpX1) right = s.vpX1;
 
             if (left > right) continue;
 
@@ -1633,8 +1608,8 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
         return;
     }
 
-    if (xc + r < s.x0 || xc - r > s.x1 ||
-        yc + r < s.y0 || yc - r > s.y1) return;
+    if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
+        yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
     constexpr float DEG = 0.01745329251994329577f;
 
@@ -1678,8 +1653,8 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
     // Ограничиваем Y clipping-областью
     // -----------------------------------------------------
 
-    int drawMinY = std::max(minY, s.y0);
-    int drawMaxY = std::min(maxY, s.y1);
+    int drawMinY = std::max(minY, s.vpY0);
+    int drawMaxY = std::min(maxY, s.vpY1);
 
     if (drawMinY > drawMaxY) return;
 
@@ -1769,8 +1744,8 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
         if (x0 == INT_MAX || x1 == INT_MIN)
             continue;
 
-        if (x0 < s.x0) x0 = s.x0;
-        if (x1 > s.x1) x1 = s.x1;
+        if (x0 < s.vpX0) x0 = s.vpX0;
+        if (x1 > s.vpX1) x1 = s.vpX1;
 
         if (x0 <= x1)
             hLine(x0, y, x1, col);
@@ -1781,7 +1756,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
     auto& s = _s;
 
     if (!s.inited) return;
-    if (x < s.x0 || x > s.x1 || y < s.y0 || y > s.y1) return;
+    if (x < s.vpX0 || x > s.vpX1 || y < s.vpY0 || y > s.vpY1) return;
 
     struct Span{
         int16_t x1;
@@ -1818,10 +1793,10 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
         int xl = x;
         int xr = x;
 
-        while (xl > s.x0 && row[xl - 1] == oldCol)
+        while (xl > s.vpX0 && row[xl - 1] == oldCol)
             xl--;
 
-        while (xr < s.x1 && row[xr + 1] == oldCol)
+        while (xr < s.vpX1 && row[xr + 1] == oldCol)
             xr++;
 
         memset(row + xl, newCol, xr - xl + 1);
@@ -1843,7 +1818,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
             for (int dir = -1; dir <= 1; dir += 2){
                 int ny = p.y + dir;
 
-                if (ny < s.y0 || ny > s.y1)
+                if (ny < s.vpY0 || ny > s.vpY1)
                     continue;
 
                 uint8_t* scan = s.bLine8[ny];
@@ -1865,7 +1840,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
 
                     int start = xx;
 
-                    while (start > s.x0 && scan[start - 1] == oldCol)
+                    while (start > s.vpX0 && scan[start - 1] == oldCol)
                         start--;
 
                     // ----------------------------------------
@@ -1874,7 +1849,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
 
                     int end = xx;
 
-                    while (end < s.x1 && scan[end + 1] == oldCol)
+                    while (end < s.vpX1 && scan[end + 1] == oldCol)
                         end++;
 
                     // ----------------------------------------
@@ -1962,10 +1937,10 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
         int xl = x;
         int xr = x;
 
-        while (xl > s.x0 && row[xl - 1] == oldCol)
+        while (xl > s.vpX0 && row[xl - 1] == oldCol)
             xl--;
 
-        while (xr < s.x1 && row[xr + 1] == oldCol)
+        while (xr < s.vpX1 && row[xr + 1] == oldCol)
             xr++;
 
         fill16(
@@ -1991,7 +1966,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
             for (int dir = -1; dir <= 1; dir += 2){
                 int ny = p.y + dir;
 
-                if (ny < s.y0 || ny > s.y1)
+                if (ny < s.vpY0 || ny > s.vpY1)
                     continue;
 
                 uint16_t* scan = s.bLine16[ny];
@@ -2013,7 +1988,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
 
                     int start = xx;
 
-                    while (start > s.x0 && scan[start - 1] == oldCol)
+                    while (start > s.vpX0 && scan[start - 1] == oldCol)
                         start--;
 
                     // ----------------------------------------
@@ -2022,7 +1997,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
 
                     int end = xx;
 
-                    while (end < s.x1 && scan[end + 1] == oldCol)
+                    while (end < s.vpX1 && scan[end + 1] == oldCol)
                         end++;
 
                     // ----------------------------------------
@@ -2070,8 +2045,8 @@ void VGA_esp32::star(int x, int y, int radius, int sides, int rotation, uint16_t
     }
 
     // Полностью вне clipping area
-    if (x + radius < s.x0 || x - radius > s.x1 ||
-        y + radius < s.y0 || y - radius > s.y1)
+    if (x + radius < s.vpX0 || x - radius > s.vpX1 ||
+        y + radius < s.vpY0 || y - radius > s.vpY1)
         return;
 
     constexpr float DEG = 0.01745329251994329577f;
@@ -2176,8 +2151,8 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
         return;
     }
 
-    if (xc + radius < s.x0 || xc - radius > s.x1 ||
-        yc + radius < s.y0 || yc - radius > s.y1)
+    if (xc + radius < s.vpX0 || xc - radius > s.vpX1 ||
+        yc + radius < s.vpY0 || yc - radius > s.vpY1)
         return;
 
     constexpr float DEG = 0.01745329251994329577f;
@@ -2240,8 +2215,8 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
     // Y clipping
     // ========================================================
 
-    int drawMinY = std::max(minY, s.y0);
-    int drawMaxY = std::min(maxY, s.y1);
+    int drawMinY = std::max(minY, s.vpY0);
+    int drawMaxY = std::min(maxY, s.vpY1);
 
     if (drawMinY > drawMaxY) return;
 
@@ -2385,8 +2360,8 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
             if (x0 > x1)
                 std::swap(x0, x1);
 
-            if (x0 < s.x0) x0 = s.x0;
-            if (x1 > s.x1) x1 = s.x1;
+            if (x0 < s.vpX0) x0 = s.vpX0;
+            if (x1 > s.vpX1) x1 = s.vpX1;
 
             if (x0 <= x1)
                 hLine(x0, y, x1, col);

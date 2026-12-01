@@ -1,7 +1,8 @@
 #include "../VGA_esp32.h"
+#include "../Matrix.h"
 #include <stdarg.h>
 #include <stdio.h>
-#include <algorithm>
+#include <algorithm> 
 
 bool VGA_esp32::destroyFont(){
     auto& f = _fnt;
@@ -30,7 +31,7 @@ bool VGA_esp32::loadFont(const uint8_t* data){
     bytesPerRow * f.height;
     f.size =
     bytesPerChar * 256u;
-    if (!(f.buf = allocateMemory(f.size, false)))
+    if (!(f.buf = allocateMemory(f.size, false, true)))
     return destroyFont();
     memcpy( f.buf, data, f.size );
     f.created = true;
@@ -43,7 +44,7 @@ void VGA_esp32::putChar( int x, int y, char ch, uint16_t col ){
     return;
     int xx = x + f.maxX;
     int yy = y + f.maxY;
-    if ( x  > s.x1 || y  > s.y1 || xx < s.x0 || yy < s.y0 ){
+    if ( x  > s.vpX1 || y  > s.vpY1 || xx < s.vpX0 || yy < s.vpY0 ){
         return;
     }
     const int bytesPerRow =
@@ -53,7 +54,7 @@ void VGA_esp32::putChar( int x, int y, char ch, uint16_t col ){
     const uint8_t* c =
     (const uint8_t*)f.buf +
     (uint8_t)ch * bytesPerChar;
-    if ( f.width <= 8 && x  >= s.x0 && y  >= s.y0 && xx <= s.x1 && yy <= s.y1 ){
+    if ( f.width <= 8 && x  >= s.vpX0 && y  >= s.vpY0 && xx <= s.vpX1 && yy <= s.vpY1 ){
         int lines = f.height;
         if (s.usePal || s.bpp == BPP_8){
             uint8_t color =
@@ -96,7 +97,7 @@ void VGA_esp32::putChar( int x, int y, char ch, uint16_t col ){
         }
         return;
     }
-    if ( x  >= s.x0 && y  >= s.y0 && xx <= s.x1 && yy <= s.y1 ){
+    if ( x  >= s.vpX0 && y  >= s.vpY0 && xx <= s.vpX1 && yy <= s.vpY1 ){
         if (s.usePal || s.bpp == BPP_8){
             uint8_t color =
             (uint8_t)col;
@@ -145,13 +146,13 @@ void VGA_esp32::putChar( int x, int y, char ch, uint16_t col ){
         return;
     }
     int sxl =
-    (x < s.x0 ? s.x0 - x : 0);
+    (x < s.vpX0 ? s.vpX0 - x : 0);
     int sxr =
-    (xx > s.x1 ? xx - s.x1 : 0);
+    (xx > s.vpX1 ? xx - s.vpX1 : 0);
     int syu =
-    (y < s.y0 ? s.y0 - y : 0);
+    (y < s.vpY0 ? s.vpY0 - y : 0);
     int syd =
-    (yy > s.y1 ? yy - s.y1 : 0);
+    (yy > s.vpY1 ? yy - s.vpY1 : 0);
     int copyX =
     f.width - sxl - sxr;
     int copyY =
@@ -217,7 +218,7 @@ void VGA_esp32::putCharScaled( int x, int y, char ch, uint16_t col ){
     x + charW - 1;
     const int yy =
     y + charH - 1;
-    if ( x  > s.x1 || y  > s.y1 || xx < s.x0 || yy < s.y0 ){
+    if ( x  > s.vpX1 || y  > s.vpY1 || xx < s.vpX0 || yy < s.vpY0 ){
         return;
     }
     const int bytesPerRow =
@@ -244,7 +245,7 @@ void VGA_esp32::putCharScaled( int x, int y, char ch, uint16_t col ){
                 for ( int dyOffset = 0; dyOffset < scale; dyOffset++ ){
                     const int dy =
                     sy + dyOffset;
-                    if ( dy < s.y0 || dy > s.y1 ){
+                    if ( dy < s.vpY0 || dy > s.vpY1 ){
                         continue;
                     }
                     uint8_t* dst =
@@ -252,7 +253,7 @@ void VGA_esp32::putCharScaled( int x, int y, char ch, uint16_t col ){
                     for ( int dxOffset = 0; dxOffset < scale; dxOffset++ ){
                         const int dx =
                         sx + dxOffset;
-                        if ( dx >= s.x0 && dx <= s.x1 ){
+                        if ( dx >= s.vpX0 && dx <= s.vpX1 ){
                             dst[dx] = color;
                         }
                     }
@@ -274,7 +275,7 @@ void VGA_esp32::putCharScaled( int x, int y, char ch, uint16_t col ){
                 for ( int dyOffset = 0; dyOffset < scale; dyOffset++ ){
                     const int dy =
                     sy + dyOffset;
-                    if ( dy < s.y0 || dy > s.y1 ){
+                    if ( dy < s.vpY0 || dy > s.vpY1 ){
                         continue;
                     }
                     uint16_t* dst =
@@ -282,7 +283,7 @@ void VGA_esp32::putCharScaled( int x, int y, char ch, uint16_t col ){
                     for ( int dxOffset = 0; dxOffset < scale; dxOffset++ ){
                         const int dx =
                         sx + dxOffset;
-                        if ( dx >= s.x0 && dx <= s.x1 ){
+                        if ( dx >= s.vpX0 && dx <= s.vpX1 ){
                             dst[dx] = col;
                         }
                     }
@@ -315,7 +316,7 @@ void VGA_esp32::putString( int x, int y, const char* str, uint16_t col ){
         if (ch == '\n'){
             px = x;
             py += charH;
-            if (py > s.y1)
+            if (py > s.vpY1)
             break;
             continue;
         }
@@ -323,10 +324,10 @@ void VGA_esp32::putString( int x, int y, const char* str, uint16_t col ){
         continue;
         drawChar( px, py, ch, col );
         px += charW;
-        if ( px + charW - 1 > s.x1 ){
+        if ( px + charW - 1 > s.vpX1 ){
             px = x;
             py += charH;
-            if (py > s.y1)
+            if (py > s.vpY1)
             break;
         }
     }
@@ -398,7 +399,7 @@ void VGA_esp32::print(char ch){
     drawChar( f.cursorX, f.cursorY, ch, f.textColor );
     f.cursorX +=
     charW;
-    if ( f.cursorX + charW - 1 > s.x1 ){
+    if ( f.cursorX + charW - 1 > s.vpX1 ){
         f.cursorX =
         f.cursorStartX;
         f.cursorY +=
@@ -495,28 +496,22 @@ void VGA_esp32::drawAffineChar( float dstX, float dstY, char ch, uint16_t col, f
     (int)ceilf(rb.ex);
     int y1 =
     (int)ceilf(rb.ey);
-    if (x0 < s.x0)
-    x0 = s.x0;
-    if (y0 < s.y0)
-    y0 = s.y0;
-    if (x1 > s.x1 + 1)
-    x1 = s.x1 + 1;
-    if (y1 > s.y1 + 1)
-    y1 = s.y1 + 1;
+    if (x0 < s.vpX0)
+    x0 = s.vpX0;
+    if (y0 < s.vpY0)
+    y0 = s.vpY0;
+    if (x1 > s.vpX1 + 1)
+    x1 = s.vpX1 + 1;
+    if (y1 > s.vpY1 + 1)
+    y1 = s.vpY1 + 1;
     if ( x0 >= x1 || y0 >= y1 ){
         return;
     }
     Affine2DInv inv;
     if (!Matrix::invert(inv, m))
     return;
-    int32_t rowU =
-    inv.a * x0 +
-    inv.b * y0 +
-    inv.c;
-    int32_t rowV =
-    inv.d * x0 +
-    inv.e * y0 +
-    inv.f;
+    int32_t rowU = inv.a * x0 + inv.b * y0 + inv.c + (inv.a + inv.b) / 2;
+    int32_t rowV = inv.d * x0 + inv.e * y0 + inv.f + (inv.d + inv.e) / 2;
     if ( s.usePal || s.bpp == BPP_8 ){
         const uint8_t color =
         (uint8_t)col;
@@ -577,7 +572,7 @@ void VGA_esp32::drawAffineChar( float dstX, float dstY, char ch, uint16_t col, f
         }
     }
 }
-void VGA_esp32::putAffineChar( int dstX, int dstY, char ch, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineChar( int dstX, int dstY, char ch, uint16_t col, float ang, int zoomX, int zoomY ){
     auto& s = _s;
     auto& f = _fnt;
     if ( !s.inited || !f.created || !f.buf ){
@@ -589,12 +584,12 @@ void VGA_esp32::putAffineChar( int dstX, int dstY, char ch, uint16_t col, float 
     const float rad =
     angle(ang);
     const float zx =
-    percentTo(zoomX);
+    zoomX * 0.01f;
     const float zy =
-    percentTo(zoomY);
+    zoomY * 0.01f;
     drawAffineChar( (float)dstX, (float)dstY, ch, col, rad, zx, zy );
 }
-void VGA_esp32::putAffineString( int dstX, int dstY, const char* str, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineString( int dstX, int dstY, const char* str, uint16_t col, float ang, int zoomX, int zoomY ){
     auto& s = _s;
     auto& f = _fnt;
     if ( !s.inited || !f.created || !f.buf || !str ){
@@ -606,9 +601,9 @@ void VGA_esp32::putAffineString( int dstX, int dstY, const char* str, uint16_t c
     const float rad =
     angle(ang);
     const float zx =
-    percentTo(zoomX);
+    zoomX * 0.01f;
     const float zy =
-    percentTo(zoomY);
+    zoomY * 0.01f;
     const float cs =
     cosf(rad);
     const float sn =
@@ -654,27 +649,27 @@ void VGA_esp32::putAffineString( int dstX, int dstY, const char* str, uint16_t c
         penY += advanceY;
     }
 }
-void VGA_esp32::putAffineInt( int dstX, int dstY, int value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineInt( int dstX, int dstY, int value, uint16_t col, float ang, int zoomX, int zoomY ){
     char buf[16];
     snprintf( buf, sizeof(buf), "%d", value );
     putAffineString( dstX, dstY, buf, col, ang, zoomX, zoomY );
 }
-void VGA_esp32::putAffineUInt( int dstX, int dstY, unsigned int value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineUInt( int dstX, int dstY, unsigned int value, uint16_t col, float ang, int zoomX, int zoomY ){
     char buf[16];
     snprintf( buf, sizeof(buf), "%u", value );
     putAffineString( dstX, dstY, buf, col, ang, zoomX, zoomY );
 }
-void VGA_esp32::putAffineLong( int dstX, int dstY, long value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineLong( int dstX, int dstY, long value, uint16_t col, float ang, int zoomX, int zoomY ){
     char buf[24];
     snprintf( buf, sizeof(buf), "%ld", value );
     putAffineString( dstX, dstY, buf, col, ang, zoomX, zoomY );
 }
-void VGA_esp32::putAffineULong( int dstX, int dstY, unsigned long value, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY ){
+void VGA_esp32::putAffineULong( int dstX, int dstY, unsigned long value, uint16_t col, float ang, int zoomX, int zoomY ){
     char buf[24];
     snprintf( buf, sizeof(buf), "%lu", value );
     putAffineString( dstX, dstY, buf, col, ang, zoomX, zoomY );
 }
-void VGA_esp32::putAffinePrintf( int dstX, int dstY, uint16_t col, float ang, uint16_t zoomX, uint16_t zoomY, const char* format, ... ){
+void VGA_esp32::putAffinePrintf( int dstX, int dstY, uint16_t col, float ang, int zoomX, int zoomY, const char* format, ... ){
     if (!format)
     return;
     char buf[256];
