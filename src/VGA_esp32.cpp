@@ -50,6 +50,19 @@ bool VGA_esp32::Triger(uint8_t on, uint8_t off){
     return (frame % period) < on;
 }
 
+uint8_t VGA_esp32::Animation(uint8_t frames, uint8_t timer){
+    if (frames < 2) return 0;
+    if (timer > 31) timer = 31;
+
+    uint32_t frame = Frame() >> timer;
+
+    if ((frames & (frames - 1)) == 0){
+        return frame & (frames - 1);
+    }
+
+    return frame % frames;
+}
+
 void* VGA_esp32::allocateMemory(size_t size, bool psram, bool fallback){
     uint32_t caps = MALLOC_CAP_8BIT | (psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL);
     void* ptr = heap_caps_aligned_alloc(psram ? 64 : 4, size, caps);

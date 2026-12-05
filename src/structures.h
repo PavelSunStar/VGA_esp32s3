@@ -178,6 +178,7 @@ struct Screen {
     bool        inited  = false;
     bool        dBuff   = false;
     bool        usePal  = false;
+    bool        is8bit  = false;
     uint8_t     scale   = 0;
 
     // Buffer
@@ -209,6 +210,8 @@ struct Screen {
     int vpX1 = 0;
     int vpY0 = 0;
     int vpY1 = 0;
+    uint32_t vpDX = 0;
+    uint32_t vpDY = 0;
 };
 
 struct BackGround{
@@ -267,3 +270,5 @@ struct FPS_Struct {
     uint32_t fpsStartTime = 0;
     float fps = 0.0f;
 };
+
+

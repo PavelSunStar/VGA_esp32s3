@@ -22,6 +22,49 @@ void Sprite::destroy(){
     _images  = 0;
     _shift   = 0;
     _created = false;
+
+    _maskReady = false;
+}
+
+bool Sprite::create(int width, int height, uint8_t images){
+    if (width <= 2 || height <=2 || images < 1) return false;
+
+    destroy();
+    _images = images;
+    _format = (_vga._s.bpp == ColorDepth::BPP_8 ? 8 : 16);
+    _shift = (_format == 8 ? 0 : 1);
+    _img = new Image[_images];
+    
+    size_t size = 0;
+    for (int i = 0; i < _images; i++){
+        auto& im    = _img[i];
+        im.width    = width;
+        im.height   = height;
+        im.maxX     = im.width - 1;
+        im.maxY     = im.height - 1;
+        im.cx       = im.width >> 1;
+        im.cy       = im.height >> 1;
+        im.lineSize = im.width << _shift;
+        im.size     = im.width * im.height;
+        im.fullSize = im.lineSize * im.height;
+        im.offset   = size;
+
+        size += im.fullSize;
+    }
+
+    if (!(_buf = _vga.allocateMemory(size, true, true))){
+        destroy(); 
+        return false;
+    }
+    memset(_buf, 0, size);   
+
+    return (_created = true);
+}
+
+void Sprite::getImage(int x, int y, uint8_t index){
+    if (!_created) return;
+
+    auto &s = _vga._s;
 }
 
 static inline uint16_t read16(const uint8_t* p) {
@@ -32,17 +75,36 @@ static inline uint32_t read32(const uint8_t* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
 
-bool Sprite::loadSprites(const uint8_t* data) {
+bool Sprite::loadSprites(const uint8_t* data, std::initializer_list<uint8_t> indices){
     if (!data) return false;
+
+    const uint8_t format = *data++;
+    const uint16_t totalImages = uint16_t(*data++) + 1;
+
+    if (format != 8 && format != 16) return false;
+
+    // Пустой список означает загрузку всех изображений.
+    const bool loadAll = indices.size() == 0;
+    const size_t countImages = loadAll ? totalImages : indices.size();
+
+    if (countImages > 256) return false;
+
+    const uint16_t images = countImages;
+    const uint8_t* selected = indices.begin();
+
+    // Проверяем номера изображений.
+    if (!loadAll){
+        for (uint8_t index : indices){
+            if (index >= totalImages) return false;
+        }
+    }
+
     destroy();
 
-    uint8_t format = *data++;
-    const uint16_t images = uint16_t(*data++) + 1;
-
     // Формат текущего видеорежима.
-    if (_vga._s.bpp == ColorDepth::BPP_8) {
+    if (_vga._s.bpp == ColorDepth::BPP_8){
         _format = 8;
-    } else if (_vga._s.bpp == ColorDepth::BPP_16) {
+    } else if (_vga._s.bpp == ColorDepth::BPP_16){
         _format = 16;
     } else {
         return false;
@@ -53,7 +115,7 @@ bool Sprite::loadSprites(const uint8_t* data) {
     // Выделение массива структур.
     _img = new (std::nothrow) Image[images]{};
 
-    if (!_img) {
+    if (!_img){
         destroy();
         return false;
     }
@@ -61,44 +123,44 @@ bool Sprite::loadSprites(const uint8_t* data) {
     _images = images;
 
     const uint8_t* offsets = data;
-    const uint8_t* pixels  = data + (images << 2);
+    const uint8_t* pixels = data + (totalImages << 2);
 
     size_t size = 0;
 
     // Первый проход.
-    // Заполнение структур и вычисление размера буфера.
+    // Заполнение структур выбранных изображений.
 
-    for (int i = 0; i < images; i++) {
+    for (int i = 0; i < images; i++){
         auto& im = _img[i];
 
-        const uint8_t* src = pixels + read32(offsets + (i << 2));
+        const int index = loadAll ? i : selected[i];
+        const uint8_t* src = pixels + read32(offsets + (index << 2));
 
         im.width  = read16(src);
         im.height = read16(src + 2);
 
-        if (!im.width || !im.height) {
+        if (!im.width || !im.height){
             destroy();
             return false;
         }
 
-        // Защита от переполнения int.
         const uint64_t count = uint64_t(im.width) * im.height;
-
         const uint64_t bytes = count << _shift;
 
-        if (bytes > 0x7FFFFFFFULL || uint64_t(size) + bytes > 0x7FFFFFFFULL) {
+        if (bytes > 0x7FFFFFFFULL || uint64_t(size) + bytes > 0x7FFFFFFFULL){
             destroy();
             return false;
         }
 
-        im.maxX         = im.width - 1;
-        im.maxY         = im.height - 1;
-        im.cx           = im.width >> 1;
-        im.cy           = im.height >> 1;
-        im.lineSize     = im.width << _shift;
-        im.size         = int(count);
-        im.fullSize     = int(bytes);
-        im.offset       = size;
+        im.maxX     = im.width - 1;
+        im.maxY     = im.height - 1;
+        im.cx       = im.width >> 1;
+        im.cy       = im.height >> 1;
+        im.lineSize = im.width << _shift;
+        im.size     = int(count);
+        im.fullSize = int(bytes);
+        im.offset   = size;
+
         size += im.fullSize;
     }
 
@@ -106,7 +168,8 @@ bool Sprite::loadSprites(const uint8_t* data) {
     // Приоритет PSRAM, резервный вариант SRAM.
 
     _buf = _vga.allocateMemory(size, true, true);
-    if (!_buf) {
+
+    if (!_buf){
         destroy();
         return false;
     }
@@ -114,24 +177,26 @@ bool Sprite::loadSprites(const uint8_t* data) {
     // Второй проход.
     // Копирование и преобразование пикселей.
 
-    for (int i = 0; i < images; i++) {
+    for (int i = 0; i < images; i++){
         const auto& im = _img[i];
-        const uint8_t* src = pixels + read32(offsets + (i << 2)) + 4;
+
+        const int index = loadAll ? i : selected[i];
+        const uint8_t* src = pixels + read32(offsets + (index << 2)) + 4;
 
         uint8_t* dst = (uint8_t*)_buf + im.offset;
 
-        if (format == _format) {
+        if (format == _format){
 
             // RGB332 -> RGB332
             // RGB565 -> RGB565
 
             memcpy(dst, src, im.fullSize);
 
-        } else if (_format == 8) {
+        } else if (_format == 8){
 
             // RGB565 -> RGB332
 
-            for (int j = 0; j < im.size; j++) {
+            for (int j = 0; j < im.size; j++){
                 *dst++ = rgb565To332(read16(src));
                 src += 2;
             }
@@ -140,10 +205,9 @@ bool Sprite::loadSprites(const uint8_t* data) {
 
             // RGB332 -> RGB565
 
-            uint16_t* dst16 =
-                reinterpret_cast<uint16_t*>(dst);
+            uint16_t* dst16 = reinterpret_cast<uint16_t*>(dst);
 
-            for (int j = 0; j < im.size; j++) {
+            for (int j = 0; j < im.size; j++){
                 *dst16++ = rgb332To565(*src++);
             }
         }
@@ -154,22 +218,17 @@ bool Sprite::loadSprites(const uint8_t* data) {
     Serial.println("------------------------------");
     Serial.printf("Source format: %d bit\n", format);
     Serial.printf("Buffer format: %d bit\n", _format);
-    Serial.printf("Images: %d\n", _images);
+    Serial.printf("Source images: %d\n", totalImages);
+    Serial.printf("Loaded images: %d\n", _images);
     Serial.printf("Buffer: %u bytes\n", (unsigned)size);
-    Serial.printf("Metadata: %u bytes\n",
-                  (unsigned)(sizeof(Image) * _images));
+    Serial.printf("Metadata: %u bytes\n", (unsigned)(sizeof(Image) * _images));
 
-    for (int i = 0; i < images; i++) {
+    for (int i = 0; i < images; i++){
         const auto& im = _img[i];
+        const int index = loadAll ? i : selected[i];
 
-        Serial.printf(
-            "Image %d: %dx%d, size: %d, offset: %d\n",
-            i,
-            im.width,
-            im.height,
-            im.fullSize,
-            im.offset
-        );
+        Serial.printf("Image %d -> %d: %dx%d, size: %d, offset: %d\n",
+                      index, i, im.width, im.height, im.fullSize, im.offset);
     }
 
     Serial.println("------------------------------");
@@ -363,8 +422,7 @@ void Sprite::putAffineSprite(const Affine2D& m, uint16_t maskColor, uint8_t inde
         for (; h > 0; h--){
             int l = 0, r = w - 1;
 
-            if (clipAffine(sx, da, maxU, l, r) &&
-                clipAffine(sy, dd, maxV, l, r)){
+            if (clipAffine(sx, da, maxU, l, r) && clipAffine(sy, dd, maxV, l, r)){
 
                 int32_t u = sx + da * l;
                 int32_t v = sy + dd * l;
@@ -406,4 +464,35 @@ void Sprite::putAffineSprite(const Affine2D& m, uint16_t maskColor, uint8_t inde
             scr += sw;
         }
     }
+}
+
+
+void Sprite::invalidateMask(){
+    _maskReady = false;
+}
+
+void Sprite::prepareMask(uint16_t maskColor){
+    if (!_created || !_buf || !_img) return;
+    if (!_shift) maskColor &= 0xFF;
+    if (_maskReady && _maskColor == maskColor) return;
+
+    invalidateMask();
+    _maskColor = maskColor;
+
+    for (int i = 0; i < _images; i++){
+        const auto& im = _img[i];
+        const uint8_t* src = (const uint8_t*)_buf + im.offset;
+        bool masked = false, opaque = false;
+
+        for (int j = 0; j < im.size; j++){
+            uint16_t color = _shift ? ((const uint16_t*)src)[j] : src[j];
+            if (color == maskColor) masked = true;
+            else                    opaque = true;
+            if (masked && opaque) break;
+        }
+
+        _types[i] = !opaque ? SPRITE_EMPTY :
+                    !masked ? SPRITE_OPAQUE : SPRITE_MASKED;
+    }
+    _maskReady = true;
 }

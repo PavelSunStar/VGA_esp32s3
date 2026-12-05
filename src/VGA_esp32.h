@@ -25,10 +25,12 @@ class VGA_esp32{
         int CY()            { return _s.cy;     }
         int MaxCol()        { return (_s.bpp == ColorDepth::BPP_16 ? 65536 : 256); }
 
+        uint32_t Frame()    { return _f.frame; }        
         bool Triger(uint8_t timer);
-        bool Triger(uint8_t on, uint8_t off);        
+        bool Triger(uint8_t on, uint8_t off); 
+        uint8_t Animation(uint8_t frames, uint8_t timer);
         float FPS()         { updateFPS(); return _f.fps; }
-        uint32_t Frame()    { return _f.frame; }
+
 
         static const char* getMemoryType(const void* ptr);
         void* allocateMemory(size_t size, bool psram, bool fallback);
@@ -101,7 +103,21 @@ class VGA_esp32{
 
         // Pixel
         uint16_t getPixel(int x, int y);
-        void putPixel(int x, int y, uint16_t col);
+
+        inline __attribute__((always_inline))
+        void putPixel(int x, int y, uint16_t col){
+            auto& s = _s;
+            if (!s.inited) return;
+        
+            if ((uint32_t(x) - uint32_t(s.vpX0)) > s.vpDX) return;
+            if ((uint32_t(y) - uint32_t(s.vpY0)) > s.vpDY) return;
+        
+            if (s.is8bit){
+                s.bLine8[y][x] = (uint8_t)col;
+            } else {
+                s.bLine16[y][x] = col;
+            }
+        }
 
         // Lines
         void hLine(int x0, int y, int x1, uint16_t col);
@@ -140,6 +156,16 @@ class VGA_esp32{
         
         // Flood Fill
         void floodFill(int x, int y, uint16_t col);
+void blurWind(
+    int x,
+    int y,
+    int w,
+    int h,
+    int windX,
+    int windY = 1,
+    uint8_t decay = 8,
+    uint8_t turbulence = 0
+);
         void blur();
 
     private:
