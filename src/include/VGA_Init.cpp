@@ -164,21 +164,26 @@ bool VGA_esp32::setMode(ScreenMode m) {
 }
 
 void VGA_esp32::setScreenDimentions(){
-    _s.width    = _m.hRes >> _s.scale;
-    _s.height   = _m.vRes >> _s.scale;
-    _s.maxX     = _s.width - 1;
-    _s.maxY     = _s.height - 1;
-    _s.cx       = _s.width >> 1;
-    _s.cy       = _s.height >> 1;
-    _s.lineSize = _s.width * ((_s.bpp == ColorDepth::BPP_8 || _s.usePal) ? 1 : 2);
-    _s.size     = _s.width * _s.height;
-    _s.fullSize = _s.lineSize * _s.height;
+    auto& s = _s;
+    s.is8bit   = s.usePal || s.bpp == ColorDepth::BPP_8;
+    s.width    = _m.hRes >> _s.scale;
+    s.height   = _m.vRes >> _s.scale;
+    s.maxX     = s.width - 1;
+    s.maxY     = s.height - 1;
+    s.cx       = s.width >> 1;
+    s.cy       = s.height >> 1;
+    s.lineSize = s.width * ((s.bpp == ColorDepth::BPP_8 || s.usePal) ? 1 : 2);
+    s.size     = s.width * s.height;
+    s.fullSize = s.lineSize * s.height;
 
     //Viewport;
-    _s.vpX0 = 0; 
-    _s.vpY0 = 0;
-    _s.vpX1 = _s.maxX;
-    _s.vpY1 = _s.maxY;
+    s.vpX0 = 0; 
+    s.vpY0 = 0;
+    s.vpX1 = s.maxX;
+    s.vpY1 = s.maxY;
+
+    s.vpDX = uint32_t(s.vpX1) - uint32_t(s.vpX0);
+    s.vpDY = uint32_t(s.vpY1) - uint32_t(s.vpY0);    
 }
 
 bool VGA_esp32::getMemory() {

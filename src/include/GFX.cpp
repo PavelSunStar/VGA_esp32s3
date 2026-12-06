@@ -206,7 +206,7 @@ void VGA_esp32::cls(uint16_t col){
     auto& s = _s;
     if (!s.inited) return;
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+    if (s.is8bit){
         memset(s.fb1, (uint8_t)col, s.size);
     } else {
         if ((uint8_t)col == (uint8_t)(col >> 8)){
@@ -244,24 +244,11 @@ uint16_t VGA_esp32::getPixel(int x, int y){
     if (!s.inited) return 0;
     if (x < s.vpX0 || y < s.vpY0 || x > s.vpX1 ||  y > s.vpY1) return 0;
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+    if (s.is8bit){
         return (uint16_t)s.bLine8[y][x];
     } else {
         return s.bLine16[y][x];
     }   
-}
-
-void VGA_esp32::putPixel(int x, int y, uint16_t col){
-    auto& s = _s;
-
-    if (!s.inited) return;
-    if (x < s.vpX0 || y < s.vpY0 || x > s.vpX1 ||  y > s.vpY1) return;
-
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
-        s.bLine8[y][x] = (uint8_t)col;
-    } else {
-        s.bLine16[y][x] = col;
-    }
 }
 
 void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
@@ -278,7 +265,7 @@ void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
 
     int count = x1 - x0 + 1;
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+    if (s.is8bit){
         memset(&s.bLine8[y][x0], (uint8_t)col, count);
     } else {
         uint16_t* scr = &s.bLine16[y][x0];
@@ -286,8 +273,40 @@ void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
         if ((uint8_t)col == (uint8_t)(col >> 8)){
             memset(scr, (uint8_t)col, count << 1);
         } else {
-            while (count-- > 0)
-                *scr++ = col;       
+
+            // Align to 32-bit boundary
+            if ((uintptr_t)scr & 2){
+                *scr++ = col;
+                --count;
+            }
+
+            // Duplicate RGB565 pixel
+            const uint32_t c32 = (uint32_t)col |
+                                ((uint32_t)col << 16);
+
+            typedef uint32_t __attribute__((may_alias)) u32_alias;
+            u32_alias* dst = reinterpret_cast<u32_alias*>(scr);
+
+            // Write 8 pixels per iteration
+            while (count >= 8){
+                dst[0] = c32;
+                dst[1] = c32;
+                dst[2] = c32;
+                dst[3] = c32;
+
+                dst += 4;
+                count -= 8;
+            }
+
+            // Remaining pixel pairs
+            while (count >= 2){
+                *dst++ = c32;
+                count -= 2;
+            }
+
+            // Last pixel
+            if (count)
+                *reinterpret_cast<uint16_t*>(dst) = col;
         }
     }
 }
@@ -299,6 +318,7 @@ void VGA_esp32::hLineLen(int x, int y, int len, uint16_t col){
 
 void VGA_esp32::vLine(int x, int y0, int y1, uint16_t col){
     auto& s = _s;
+
     if (!s.inited) return;
 
     if (x < s.vpX0 || x > s.vpX1) return;
@@ -308,20 +328,65 @@ void VGA_esp32::vLine(int x, int y0, int y1, uint16_t col){
     y0 = std::max(s.vpY0, y0);
     y1 = std::min(s.vpY1, y1);
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8)    {
-        uint8_t color = (uint8_t)col;
+    int count = y1 - y0 + 1;
+
+    const int w1 = s.width;
+    const int w2 = w1 << 1;
+    const int w3 = w1 * 3;
+    const int w4 = w1 << 2;
+    const int w5 = w1 * 5;
+    const int w6 = w1 * 6;
+    const int w7 = w1 * 7;
+    const int w8 = w1 << 3;
+
+    if (s.is8bit){
+        const uint8_t color = (uint8_t)col;
         uint8_t* scr = &s.bLine8[y0][x];
 
-        while (y0++ <= y1){
+        while (count >= 8){
+            scr[0]  = color;
+            scr[w1] = color;
+            scr[w2] = color;
+            scr[w3] = color;
+            scr[w4] = color;
+            scr[w5] = color;
+            scr[w6] = color;
+            scr[w7] = color;
+
+            count -= 8;
+            if (!count) return;
+            scr += w8;
+        }
+
+        while (count > 0){
             *scr = color;
-            scr += s.width;
+
+            if (--count == 0) break;
+            scr += w1;
         }
     } else {
         uint16_t* scr = &s.bLine16[y0][x];
 
-        while (y0++ <= y1){
+        while (count >= 8){
+            scr[0]  = col;
+            scr[w1] = col;
+            scr[w2] = col;
+            scr[w3] = col;
+            scr[w4] = col;
+            scr[w5] = col;
+            scr[w6] = col;
+            scr[w7] = col;
+
+            count -= 8;
+            if (!count) return;
+            scr += w8;
+        }
+
+        while (count > 0){
             *scr = col;
-            scr += s.width;
+
+            if (--count == 0) break;
+            scr += w1;
         }
     }
 }
@@ -360,7 +425,7 @@ void VGA_esp32::rect(int x0, int y0, int x1, int y1, uint16_t col){
         int skip1 = x1 - x0; 
         int skip2 = s.width - x1 + x0;        
 
-        if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        if (s.is8bit){
             uint8_t* src = &s.bLine8[y0][x0];
             uint8_t color = (uint8_t)col;
 
@@ -400,114 +465,485 @@ void VGA_esp32::rect(int x0, int y0, int x1, int y1, uint16_t col){
     vLine(x1, y0 + 1, y1 - 1, col);
 }
 
-void VGA_esp32::fillRect(int x0, int y0, int x1, int y1, uint16_t col){
+void VGA_esp32::fillRect(
+    int x0, int y0,
+    int x1, int y1,
+    uint16_t col
+){
     auto& s = _s;
 
     if (!s.inited) return;
+
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
-    if (x0 > s.vpX1 || y0 > s.vpY1 || x1 < s.vpX0 || y1 < s.vpY0) return;
 
-    if (x0 == x1 && y0 == y1){
-        putPixel(x0, y0, col);
+    // Полностью вне viewport
+    if (x0 > s.vpX1 || y0 > s.vpY1 ||
+        x1 < s.vpX0 || y1 < s.vpY0)
         return;
-    }
 
-    if (x0 == x1){
-        vLine(x0, y0, y1, col);
-        return;
-    }
-
-    if (y0 == y1){
-        hLine(x0, y0, x1, col);
-        return;
-    }
-
+    // Clipping
     x0 = std::max(x0, s.vpX0);
     x1 = std::min(x1, s.vpX1);
     y0 = std::max(y0, s.vpY0);
     y1 = std::min(y1, s.vpY1);
 
-    // Весь framebuffer
-    if (x0 == 0 && y0 == 0 && x1 == s.maxX && y1 == s.maxY){
-        cls(col);
+    // Один пиксель
+    if (x0 == x1 && y0 == y1){
+        putPixel(x0, y0, col);
         return;
     }
 
-    int sizeX = x1 - x0 + 1;
-    int sizeY = y1 - y0 + 1;
-
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
-        uint8_t* src = &s.bLine8[y0][x0];
-        uint8_t color = (uint8_t)col;
-
-        memset(src, color, sizeX);
-
-        uint8_t* dst = src + s.width;
-        while (--sizeY > 0){
-            memcpy(dst, src, sizeX);
-            dst += s.width;
-        }
-
-    } else {
-        uint16_t* dst = &s.bLine16[y0][x0];
-        int lineSize = sizeX << 1;
-
-        uint16_t line[640];
-
-        if ((uint8_t)col == (uint8_t)(col >> 8)){
-            memset(line, (uint8_t)col, lineSize);
-        } else {
-            for (int x = 0; x < sizeX; x++) line[x] = col;
-        }
-
-        while (sizeY-- > 0){
-            memcpy(dst, line, lineSize);
-            dst += s.width;
-        }
-    }
-}
-
-void VGA_esp32::line(int x0, int y0, int x1, int y1, uint16_t col){
-    auto& s = _s;
-
-    if (!s.inited) return;
-
-    // Горизонтальная
-    if (y0 == y1){
-        hLine(x0, y0, x1, col);
-        return;
-    }
-
-    // Вертикальная
+    // Вертикальная линия
     if (x0 == x1){
         vLine(x0, y0, y1, col);
         return;
     }
 
-    // Если линия полностью вне экрана
+    // Горизонтальная линия
+    if (y0 == y1){
+        hLine(x0, y0, x1, col);
+        return;
+    }
+
+    // Весь framebuffer
+    if (x0 == 0 && y0 == 0 &&
+        x1 == s.maxX && y1 == s.maxY){
+        cls(col);
+        return;
+    }
+
+    const int sizeX = x1 - x0 + 1;
+    const int sizeY = y1 - y0 + 1;
+    const int stride = s.width;
+
+    constexpr int DIRECT_LIMIT = 64;
+
+    // ========================================
+    // RGB332 — ROW COPY
+    // ========================================
+
+    if (s.is8bit){
+
+        uint8_t* src = &s.bLine8[y0][x0];
+
+        memset(src, (uint8_t)col, sizeX);
+
+        uint8_t* dst = src;
+
+        for (int y = 1; y < sizeY; ++y){
+            dst += stride;
+            memcpy(dst, src, sizeX);
+        }
+
+        return;
+    }
+
+    // ========================================
+    // RGB565 — ROW COPY
+    // ========================================
+
+    if (sizeX > DIRECT_LIMIT){
+
+        uint16_t* src = &s.bLine16[y0][x0];
+
+        const int lineSize = sizeX << 1;
+
+        hLine(x0, y0, x1, col);
+
+        uint16_t* dst = src;
+
+        for (int y = 1; y < sizeY; ++y){
+            dst += stride;
+            memcpy(dst, src, lineSize);
+        }
+
+        return;
+    }
+
+    // ========================================
+    // RGB565 — DIRECT FILL
+    // ========================================
+
+    uint16_t* row = &s.bLine16[y0][x0];
+
+    const uint32_t color32 =
+        uint32_t(col) |
+        (uint32_t(col) << 16);
+
+    typedef uint32_t Alias32
+        __attribute__((__may_alias__));
+
+    // ========================================
+    // SPECIALIZED SMALL WIDTH
+    // ========================================
+
+    if (sizeX <= 4 && (stride & 1) == 0){
+
+        const bool aligned =
+            ((uintptr_t)row & 2u) == 0;
+
+        // ====================================
+        // WIDTH = 2
+        // ====================================
+
+        if (sizeX == 2){
+
+            if (aligned){
+
+                int h = sizeY;
+
+                do {
+                    *reinterpret_cast<Alias32*>(row) =
+                        color32;
+
+                    if (--h == 0) break;
+
+                    row += stride;
+
+                } while (true);
+
+            } else {
+
+                int h = sizeY;
+
+                do {
+                    row[0] = col;
+                    row[1] = col;
+
+                    if (--h == 0) break;
+
+                    row += stride;
+
+                } while (true);
+            }
+
+            return;
+        }
+
+        // ====================================
+        // WIDTH = 3
+        // ====================================
+
+        if (sizeX == 3){
+
+            if (aligned){
+
+                int h = sizeY;
+
+                do {
+                    *reinterpret_cast<Alias32*>(row) =
+                        color32;
+
+                    row[2] = col;
+
+                    if (--h == 0) break;
+
+                    row += stride;
+
+                } while (true);
+
+            } else {
+
+                int h = sizeY;
+
+                do {
+                    row[0] = col;
+
+                    *reinterpret_cast<Alias32*>(row + 1) =
+                        color32;
+
+                    if (--h == 0) break;
+
+                    row += stride;
+
+                } while (true);
+            }
+
+            return;
+        }
+
+        // ====================================
+        // WIDTH = 4
+        // ====================================
+
+        if (aligned){
+
+            int h = sizeY;
+
+            do {
+                Alias32* dst =
+                    reinterpret_cast<Alias32*>(row);
+
+                dst[0] = color32;
+                dst[1] = color32;
+
+                if (--h == 0) break;
+
+                row += stride;
+
+            } while (true);
+
+        } else {
+
+            int h = sizeY;
+
+            do {
+                row[0] = col;
+
+                *reinterpret_cast<Alias32*>(row + 1) =
+                    color32;
+
+                row[3] = col;
+
+                if (--h == 0) break;
+
+                row += stride;
+
+            } while (true);
+        }
+
+        return;
+    }
+
+    // ========================================
+    // GENERAL DIRECT FILL — V4
+    // ========================================
+
+    for (int y = 0; y < sizeY; ++y){
+
+        uint16_t* scr = row;
+        int count = sizeX;
+
+        // Выравнивание на 32 бита
+        if ((uintptr_t)scr & 2u){
+            *scr++ = col;
+            --count;
+        }
+
+        Alias32* dst =
+            reinterpret_cast<Alias32*>(scr);
+
+        // 8 пикселей за итерацию
+        while (count >= 8){
+
+            dst[0] = color32;
+            dst[1] = color32;
+            dst[2] = color32;
+            dst[3] = color32;
+
+            dst += 4;
+            count -= 8;
+        }
+
+        // 2 пикселя за итерацию
+        while (count >= 2){
+
+            *dst++ = color32;
+            count -= 2;
+        }
+
+        // Последний пиксель
+        if (count){
+            *reinterpret_cast<uint16_t*>(dst) = col;
+        }
+
+        if (y + 1 < sizeY)
+            row += stride;
+    }
+}
+
+template<typename T>
+static inline __attribute__((always_inline))
+void drawLineFast(
+    T* scr,
+    int dx, int dy,
+    int sx, int stride,
+    T color
+){
+    // Exact 45-degree diagonal
+    if (dx == dy){
+        const int step = sx + stride;
+        int count = dx;
+
+        while (count > 0){
+            *scr = color;
+            scr += step;
+            --count;
+        }
+
+        *scr = color;
+        return;
+    }
+
+    uint32_t acc = 0x8000u;
+
+    if (dx > dy){
+
+        // X-major
+        const uint32_t inc =
+            (uint32_t(dy) << 16) / uint32_t(dx);
+
+        const uint32_t inc2 = inc << 1;
+
+        int count = dx;
+
+        while (count >= 2){
+
+            const uint32_t a1 = acc + inc;
+            const uint32_t a2 = acc + inc2;
+
+            const int c1 = int(a1 >> 16);
+            const int c2 = int(a2 >> 16);
+
+            scr[0] = color;
+            scr[sx + stride * c1] = color;
+
+            scr += sx * 2 + stride * c2;
+
+            acc = a2 & 0xFFFFu;
+
+            count -= 2;
+        }
+
+        // Remaining pixel
+        if (count){
+            *scr = color;
+
+            acc += inc;
+            scr += sx + stride * int(acc >> 16);
+        }
+
+    } else {
+
+        // Y-major
+        const uint32_t inc =
+            (uint32_t(dx) << 16) / uint32_t(dy);
+
+        const uint32_t inc2 = inc << 1;
+
+        int count = dy;
+
+        while (count >= 2){
+
+            const uint32_t a1 = acc + inc;
+            const uint32_t a2 = acc + inc2;
+
+            const int c1 = int(a1 >> 16);
+            const int c2 = int(a2 >> 16);
+
+            scr[0] = color;
+            scr[stride + sx * c1] = color;
+
+            scr += stride * 2 + sx * c2;
+
+            acc = a2 & 0xFFFFu;
+
+            count -= 2;
+        }
+
+        // Remaining pixel
+        if (count){
+            *scr = color;
+
+            acc += inc;
+            scr += stride + sx * int(acc >> 16);
+        }
+    }
+
+    // Last pixel
+    *scr = color;
+}
+
+void VGA_esp32::line(
+    int x0, int y0,
+    int x1, int y1,
+    uint16_t col
+){
+    auto& s = _s;
+
+    if (!s.inited) return;
+
+    // Horizontal
+    if (y0 == y1){
+        hLine(x0, y0, x1, col);
+        return;
+    }
+
+    // Vertical
+    if (x0 == x1){
+        vLine(x0, y0, y1, col);
+        return;
+    }
+
+    // Completely outside viewport
     if ((x0 < s.vpX0 && x1 < s.vpX0) ||
         (x0 > s.vpX1 && x1 > s.vpX1) ||
         (y0 < s.vpY0 && y1 < s.vpY0) ||
-        (y0 > s.vpY1 && y1 > s.vpY1)) return;
+        (y0 > s.vpY1 && y1 > s.vpY1))
+        return;
 
-    int dx = abs(x1 - x0);
-    int dy = abs(y1 - y0);
-    int sx = (x0 < x1) ? 1 : -1;
-    int sy = (y0 < y1) ? 1 : -1;
+    const int dx = abs(x1 - x0);
+    const int dy = abs(y1 - y0);
+
+    const int sx = (x0 < x1) ? 1 : -1;
+    const int sy = (y0 < y1) ? 1 : -1;
+
+    // Check both endpoints
+    const bool inside =
+        (uint32_t(x0) - uint32_t(s.vpX0) <= s.vpDX) &&
+        (uint32_t(y0) - uint32_t(s.vpY0) <= s.vpDY) &&
+        (uint32_t(x1) - uint32_t(s.vpX0) <= s.vpDX) &&
+        (uint32_t(y1) - uint32_t(s.vpY0) <= s.vpDY);
+
+    // ==============================
+    // FAST PATH
+    // ==============================
+
+    if (inside){
+
+        const int stride = sy * s.width;
+
+        if (s.is8bit){
+            drawLineFast(
+                &s.bLine8[y0][x0],
+                dx, dy,
+                sx, stride,
+                (uint8_t)col
+            );
+        } else {
+            drawLineFast(
+                &s.bLine16[y0][x0],
+                dx, dy,
+                sx, stride,
+                col
+            );
+        }
+
+        return;
+    }
+
+    // ==============================
+    // SAFE PATH
+    // ==============================
+
     int err = dx - dy;
+    int count = std::max(dx, dy);
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
-        uint8_t color = (uint8_t)col;
+    if (s.is8bit){
+
+        const uint8_t color = (uint8_t)col;
 
         while (true){
-            if (x0 >= s.vpX0 && x0 <= s.vpX1 &&
-                y0 >= s.vpY0 && y0 <= s.vpY1)
+
+            if ((uint32_t(x0) - uint32_t(s.vpX0) <= s.vpDX) &&
+                (uint32_t(y0) - uint32_t(s.vpY0) <= s.vpDY)){
                 s.bLine8[y0][x0] = color;
+            }
 
-            if (x0 == x1 && y0 == y1) break;
+            if (count-- == 0) break;
 
-            int e2 = err << 1;
+            const int e2 = err * 2;
 
             if (e2 > -dy){
                 err -= dy;
@@ -521,14 +957,17 @@ void VGA_esp32::line(int x0, int y0, int x1, int y1, uint16_t col){
         }
 
     } else {
+
         while (true){
-            if (x0 >= s.vpX0 && x0 <= s.vpX1 &&
-                y0 >= s.vpY0 && y0 <= s.vpY1)
+
+            if ((uint32_t(x0) - uint32_t(s.vpX0) <= s.vpDX) &&
+                (uint32_t(y0) - uint32_t(s.vpY0) <= s.vpDY)){
                 s.bLine16[y0][x0] = col;
+            }
 
-            if (x0 == x1 && y0 == y1) break;
+            if (count-- == 0) break;
 
-            int e2 = err << 1;
+            const int e2 = err * 2;
 
             if (e2 > -dy){
                 err -= dy;
@@ -549,71 +988,380 @@ void VGA_esp32::triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_
     line(x2, y2, x0, y0, col);
 }
 
-void VGA_esp32::fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col){
+// ============================================
+// TRIANGLE SPAN 8 BIT
+// ============================================
+
+static inline __attribute__((always_inline))
+void triangleSpan(uint8_t* scr, int count, uint8_t col)
+{
+    memset(scr, col, count);
+}
+
+
+// ============================================
+// TRIANGLE SPAN 16 BIT
+// ============================================
+
+static inline __attribute__((always_inline))
+void triangleSpan(uint16_t* scr, int count, uint16_t col)
+{
+    // Align to 32 bits
+    if ((uintptr_t)scr & 2u){
+        *scr++ = col;
+        --count;
+    }
+
+    const uint32_t color32 =
+        uint32_t(col) | (uint32_t(col) << 16);
+
+    typedef uint32_t Alias32
+        __attribute__((__may_alias__));
+
+    Alias32* dst =
+        reinterpret_cast<Alias32*>(scr);
+
+    // 8 pixels per iteration
+    while (count >= 8){
+
+        dst[0] = color32;
+        dst[1] = color32;
+        dst[2] = color32;
+        dst[3] = color32;
+
+        dst += 4;
+        count -= 8;
+    }
+
+    // 2 pixels per iteration
+    while (count >= 2){
+        *dst++ = color32;
+        count -= 2;
+    }
+
+    // Last pixel
+    if (count)
+        *reinterpret_cast<uint16_t*>(dst) = col;
+}
+
+
+// ============================================
+// TRIANGLE RASTERIZER CORE
+// ============================================
+
+template<typename T, bool Clip, bool Ordered>
+static inline __attribute__((always_inline))
+void triangleHalfCore(
+    T** rows,
+    int ys,
+    int ye,
+    int32_t xa,
+    int32_t xb,
+    int32_t stepA,
+    int32_t stepB,
+    int minX,
+    int maxX,
+    T color
+){
+    for (int y = ys; y <= ye; ++y){
+
+        int a = xa >> 16;
+        int b = xb >> 16;
+
+        xa += stepA;
+        xb += stepB;
+
+        // Only for crossing edges
+        if (!Ordered){
+
+            if (a > b)
+                std::swap(a, b);
+        }
+
+        // Only for clipped triangles
+        if (Clip){
+
+            if (a < minX)
+                a = minX;
+
+            if (b > maxX)
+                b = maxX;
+
+            if (a > b)
+                continue;
+        }
+
+        triangleSpan(
+            rows[y] + a,
+            b - a + 1,
+            color
+        );
+    }
+}
+
+
+// ============================================
+// TRIANGLE HALF DISPATCHER
+// ============================================
+
+template<typename T>
+static inline __attribute__((always_inline))
+void triangleHalf(
+    T** rows,
+    int ys,
+    int ye,
+    int32_t xa,
+    int32_t xb,
+    int32_t stepA,
+    int32_t stepB,
+    int minX,
+    int maxX,
+    T color
+){
+    const int dy = ye - ys;
+
+    int32_t endA = xa + stepA * dy;
+    int32_t endB = xb + stepB * dy;
+
+    // Determine left and right edges
+    if (xa > xb || (xa == xb && endA > endB)){
+
+        std::swap(xa, xb);
+        std::swap(stepA, stepB);
+        std::swap(endA, endB);
+    }
+
+    // Check fixed-point edge crossing
+    const bool ordered = endA <= endB;
+
+    const int a0 = xa >> 16;
+    const int b0 = xb >> 16;
+
+    const int a1 = endA >> 16;
+    const int b1 = endB >> 16;
+
+    // Check viewport
+    const bool inside =
+        a0 >= minX && a0 <= maxX &&
+        b0 >= minX && b0 <= maxX &&
+        a1 >= minX && a1 <= maxX &&
+        b1 >= minX && b1 <= maxX;
+
+    if (ordered){
+
+        if (inside){
+
+            // FAST PATH
+            // No clipping, no edge swapping
+
+            triangleHalfCore<T, false, true>(
+                rows,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                minX, maxX,
+                color
+            );
+
+        } else {
+
+            // Clipping, ordered edges
+
+            triangleHalfCore<T, true, true>(
+                rows,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                minX, maxX,
+                color
+            );
+        }
+
+    } else {
+
+        if (inside){
+
+            // No clipping, crossing edges
+
+            triangleHalfCore<T, false, false>(
+                rows,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                minX, maxX,
+                color
+            );
+
+        } else {
+
+            // General safe path
+
+            triangleHalfCore<T, true, false>(
+                rows,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                minX, maxX,
+                color
+            );
+        }
+    }
+}
+
+
+// ============================================
+// FILL TRIANGLE V5
+// ============================================
+
+void VGA_esp32::fillTriangle(
+    int x0, int y0,
+    int x1, int y1,
+    int x2, int y2,
+    uint16_t col
+){
     auto& s = _s;
+
     if (!s.inited) return;
 
+    // Sort vertices by Y
     if (y0 > y1){
         std::swap(y0, y1);
         std::swap(x0, x1);
     }
+
     if (y1 > y2){
         std::swap(y1, y2);
         std::swap(x1, x2);
     }
+
     if (y0 > y1){
         std::swap(y0, y1);
         std::swap(x0, x1);
     }
 
-    // Вырожденный горизонтальный треугольник
+    // Vertical rejection
+    if (y2 < s.vpY0 || y0 > s.vpY1)
+        return;
+
+    const int minX =
+        std::min(x0, std::min(x1, x2));
+
+    const int maxX =
+        std::max(x0, std::max(x1, x2));
+
+    // Horizontal rejection
+    if (maxX < s.vpX0 || minX > s.vpX1)
+        return;
+
+    // Horizontal degenerate triangle
     if (y0 == y2){
-        int minX = std::min(x0, std::min(x1, x2));
-        int maxX = std::max(x0, std::max(x1, x2));
         hLine(minX, y0, maxX, col);
         return;
     }
 
-    // Длинная сторона 0 -> 2
-    int32_t xb = x0 << 16;
-    int32_t stepB = ((int32_t)(x2 - x0) << 16) / (y2 - y0);
+    // Vertical degenerate triangle
+    if (minX == maxX){
+        vLine(minX, y0, y2, col);
+        return;
+    }
 
-    // Верхняя короткая сторона 0 -> 1
+    constexpr int32_t FP = 65536;
+
+    // Long edge 0 -> 2
+    const int32_t stepB =
+        ((x2 - x0) * FP) / (y2 - y0);
+
+    const int vpX0 = s.vpX0;
+    const int vpX1 = s.vpX1;
+    const int vpY0 = s.vpY0;
+    const int vpY1 = s.vpY1;
+
+    // ========================================
+    // UPPER HALF
+    // ========================================
+
     if (y1 > y0){
-        int32_t xa = x0 << 16;
-        int32_t stepA = ((int32_t)(x1 - x0) << 16) / (y1 - y0);
 
-        for (int y = y0; y < y1; y++){
-            int a = xa >> 16;
-            int b = xb >> 16;
+        const int ys = std::max(y0, vpY0);
+        const int ye = std::min(y1 - 1, vpY1);
 
-            if (a > b) std::swap(a, b);
-            hLine(a, y, b, col);
+        if (ys <= ye){
 
-            xa += stepA;
-            xb += stepB;
+            const int32_t stepA =
+                ((x1 - x0) * FP) / (y1 - y0);
+
+            const int32_t xa =
+                x0 * FP + stepA * (ys - y0);
+
+            const int32_t xb =
+                x0 * FP + stepB * (ys - y0);
+
+            if (s.is8bit){
+
+                triangleHalf(
+                    s.bLine8,
+                    ys, ye,
+                    xa, xb,
+                    stepA, stepB,
+                    vpX0, vpX1,
+                    (uint8_t)col
+                );
+
+            } else {
+
+                triangleHalf(
+                    s.bLine16,
+                    ys, ye,
+                    xa, xb,
+                    stepA, stepB,
+                    vpX0, vpX1,
+                    col
+                );
+            }
         }
     }
 
-    // Нижняя короткая сторона 1 -> 2
-    if (y2 >= y1){
-        int32_t xa = x1 << 16;
-        int32_t stepA = (y2 != y1)
-                      ? ((int32_t)(x2 - x1) << 16) / (y2 - y1)
-                      : 0;
+    // ========================================
+    // LOWER HALF
+    // ========================================
 
-        // xb должен соответствовать координате y1
-        xb = (x0 << 16) + stepB * (y1 - y0);
+    const int ys = std::max(y1, vpY0);
+    const int ye = std::min(y2, vpY1);
 
-        for (int y = y1; y <= y2; y++){
-            int a = xa >> 16;
-            int b = xb >> 16;
+    if (ys <= ye){
 
-            if (a > b) std::swap(a, b);
-            hLine(a, y, b, col);
+        const int32_t stepA =
+            (y2 != y1)
+            ? ((x2 - x1) * FP) / (y2 - y1)
+            : 0;
 
-            xa += stepA;
-            xb += stepB;
+        const int32_t xa =
+            x1 * FP + stepA * (ys - y1);
+
+        const int32_t xb =
+            x0 * FP + stepB * (ys - y0);
+
+        if (s.is8bit){
+
+            triangleHalf(
+                s.bLine8,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                vpX0, vpX1,
+                (uint8_t)col
+            );
+
+        } else {
+
+            triangleHalf(
+                s.bLine16,
+                ys, ye,
+                xa, xb,
+                stepA, stepB,
+                vpX0, vpX1,
+                col
+            );
         }
     }
 }
@@ -640,7 +1388,7 @@ void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
     if (xc - r >= s.vpX0 && xc + r <= s.vpX1 &&
         yc - r >= s.vpY0 && yc + r <= s.vpY1){
 
-        if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        if (s.is8bit){
             uint8_t color = (uint8_t)col;
 
             while (x <= y){
@@ -837,7 +1585,7 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
                   x1 <= s.vpX1 && y1 <= s.vpY1;
 
     if (inside){
-        if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        if (s.is8bit){
             uint8_t color = (uint8_t)col;
 
             while (x <= y){
@@ -1010,7 +1758,7 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
         yc - ry >= s.vpY0 && yc + ry <= s.vpY1;
 
     if (inside){
-        if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        if (s.is8bit){
             uint8_t color = (uint8_t)col;
 
             // Region 1
@@ -1251,7 +1999,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
     int d = 1 - r;
 
     if (inside){
-        if (s.usePal || s.bpp == ColorDepth::BPP_8){
+        if (s.is8bit){
             uint8_t color = (uint8_t)col;
 
             auto draw = [&](int px, int py){
@@ -1775,7 +2523,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
     // 8 BIT / PALETTE
     // ========================================================
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+    if (s.is8bit){
         uint8_t newCol = (uint8_t)col;
         uint8_t oldCol = s.bLine8[y][x];
 
@@ -2383,7 +3131,7 @@ void VGA_esp32::blur() {
     int width  = _s.width;
     int height = _s.height;
 
-    if (s.usePal || s.bpp == ColorDepth::BPP_8){
+    if (s.is8bit){
         uint8_t* buf = s.bLine8[0];
 
         for (int y = 0; y < height - 1; y++) {
@@ -2421,6 +3169,358 @@ void VGA_esp32::blur() {
                 int b = (B16(c0) + B16(c1) + ((B16(c2) + B16(c3)) >> 1)) / 3;
 
                 line0[x] = (r << 11) | (g << 5) | b;
+            }
+        }
+    }
+}
+
+#include <string.h>
+
+// ==========================================
+// SWAR RGB565
+// ==========================================
+
+struct WindRGB565 {
+
+    using Pixel = uint16_t;
+
+    static inline __attribute__((always_inline))
+    uint32_t expand(uint16_t c) {
+        return (uint32_t(c) & 0xF81F) |
+               ((uint32_t(c) & 0x07E0) << 16);
+    }
+
+    static inline __attribute__((always_inline))
+    uint16_t pack(uint32_t sum) {
+        sum = (sum >> 3) & 0x07E0F81F;
+        return uint16_t(sum | (sum >> 16));
+    }
+
+    static inline __attribute__((always_inline))
+    uint16_t packDecay(uint32_t sum, uint32_t keep) {
+
+        uint32_t r = (sum >> 11) & 0xFF;
+        uint32_t g = (sum >> 21) & 0x1FF;
+        uint32_t b = sum & 0xFF;
+
+        r = (r * keep) >> 11;
+        g = (g * keep) >> 11;
+        b = (b * keep) >> 11;
+
+        return (r << 11) | (g << 5) | b;
+    }
+};
+
+// ==========================================
+// SWAR RGB332
+// ==========================================
+
+struct WindRGB332 {
+
+    using Pixel = uint8_t;
+
+    static inline __attribute__((always_inline))
+    uint32_t expand(uint8_t c) {
+        return ((uint32_t(c) & 0xE0) << 15) |
+               ((uint32_t(c) & 0x1C) << 8) |
+                (uint32_t(c) & 0x03);
+    }
+
+    static inline __attribute__((always_inline))
+    uint8_t pack(uint32_t sum) {
+        return ((sum >> 18) & 0xE0) |
+               ((sum >> 11) & 0x1C) |
+               ((sum >> 3)  & 0x03);
+    }
+
+    static inline __attribute__((always_inline))
+    uint8_t packDecay(uint32_t sum, uint32_t keep) {
+
+        uint32_t r = sum >> 20;
+        uint32_t g = (sum >> 10) & 0x3FF;
+        uint32_t b = sum & 0x3FF;
+
+        r = (r * keep) >> 11;
+        g = (g * keep) >> 11;
+        b = (b * keep) >> 11;
+
+        return (r << 5) | (g << 2) | b;
+    }
+};
+
+// ==========================================
+// Обработка одного пикселя
+// ==========================================
+
+template<class RGB, bool UseDecay>
+static inline __attribute__((always_inline))
+void windPixel(
+    typename RGB::Pixel*& dp,
+    const typename RGB::Pixel*& sp,
+    uint32_t& left,
+    uint32_t& center,
+    uint32_t keep
+) {
+    const uint32_t right = RGB::expand(*sp++);
+    const uint32_t current = RGB::expand(*dp);
+
+    const uint32_t sum =
+        (current << 1) +
+        (center << 2) +
+        left + right;
+
+    if (UseDecay) {
+        *dp++ = RGB::packDecay(sum, keep);
+    } else {
+        *dp++ = RGB::pack(sum);
+    }
+
+    left = center;
+    center = right;
+}
+
+// ==========================================
+// Обработка строки
+// ==========================================
+
+template<class RGB, bool UseDecay>
+static inline __attribute__((always_inline))
+void windRow(
+    typename RGB::Pixel* dst,
+    const typename RGB::Pixel* src,
+    int x0,
+    int x1,
+    int dx,
+    uint32_t keep
+) {
+    using Pixel = typename RGB::Pixel;
+
+    int begin = x0 + dx + 1;
+    int end   = x1 + dx - 1;
+
+    if (begin < x0) begin = x0;
+    if (begin > x1) begin = x1;
+
+    if (end < begin) end = begin;
+    if (end > x1) end = x1;
+
+    // Очистка левой границы
+    if (begin > x0) {
+        memset(
+            dst + x0,
+            0,
+            (begin - x0) * sizeof(Pixel)
+        );
+    }
+
+    // Очистка правой границы
+    if (end < x1) {
+        memset(
+            dst + end,
+            0,
+            (x1 - end) * sizeof(Pixel)
+        );
+    }
+
+    if (begin >= end)
+        return;
+
+    const Pixel* sp = src + begin - dx;
+    Pixel* dp = dst + begin;
+
+    uint32_t left   = RGB::expand(sp[-1]);
+    uint32_t center = RGB::expand(sp[0]);
+
+    ++sp;
+
+    int count = end - begin;
+
+    // ======================================
+    // Основной цикл: 4 пикселя за итерацию
+    // ======================================
+
+    while (count >= 4) {
+
+        windPixel<RGB, UseDecay>(
+            dp, sp, left, center, keep
+        );
+
+        windPixel<RGB, UseDecay>(
+            dp, sp, left, center, keep
+        );
+
+        windPixel<RGB, UseDecay>(
+            dp, sp, left, center, keep
+        );
+
+        windPixel<RGB, UseDecay>(
+            dp, sp, left, center, keep
+        );
+
+        count -= 4;
+    }
+
+    // Оставшиеся пиксели
+    while (count > 0) {
+
+        windPixel<RGB, UseDecay>(
+            dp, sp, left, center, keep
+        );
+
+        --count;
+    }
+}
+
+// ==========================================
+// BLUR WIND V4
+// ==========================================
+
+void VGA_esp32::blurWind(
+    int x,
+    int y,
+    int w,
+    int h,
+    int windX,
+    int windY,
+    uint8_t decay,
+    uint8_t turbulence
+) {
+    auto& s = _s;
+
+    if (!s.inited || w <= 0 || h <= 0)
+        return;
+
+    const int width  = s.width;
+    const int height = s.height;
+
+    // ======================================
+    // Ограничение области
+    // ======================================
+
+    int x0 = x;
+    int y0 = y;
+    int x1 = x + w;
+    int y1 = y + h;
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+
+    if (x1 > width)  x1 = width;
+    if (y1 > height) y1 = height;
+
+    w = x1 - x0;
+    h = y1 - y0;
+
+    if (w < 3 || h < 2)
+        return;
+
+    // ======================================
+    // Ограничение ветра
+    // ======================================
+
+    if (windX > w - 2) windX = w - 2;
+    if (windX < 2 - w) windX = 2 - w;
+
+    if (windY >= h)  windY = h - 1;
+    if (windY <= -h) windY = 1 - h;
+
+    if (windY == 0) windY = 1;
+
+    const int yStart =
+        windY > 0 ? y0 : y1 - 1;
+
+    const int yEnd =
+        windY > 0 ? y1 - windY
+                  : y0 - windY - 1;
+
+    const int yStep =
+        windY > 0 ? 1 : -1;
+
+    const uint32_t keep = 256 - decay;
+
+    // ======================================
+    // Турбулентность
+    // ======================================
+
+    static uint32_t rng = 123456789;
+
+    const uint32_t turbRange =
+        2 * turbulence + 1;
+
+    // ======================================
+    // Основной цикл строк
+    // ======================================
+
+    for (int py = yStart;
+             py != yEnd;
+             py += yStep) {
+
+        int dx = windX;
+
+        if (turbulence) {
+
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+
+            dx += int(rng % turbRange)
+                  - turbulence;
+        }
+
+        // ==================================
+        // RGB332
+        // ==================================
+
+        if (s.is8bit) {
+
+            uint8_t* dst = s.bLine8[py];
+
+            const uint8_t* src =
+                s.bLine8[py + windY];
+
+            if (decay == 0) {
+
+                windRow<WindRGB332, false>(
+                    dst, src,
+                    x0, x1,
+                    dx, keep
+                );
+
+            } else {
+
+                windRow<WindRGB332, true>(
+                    dst, src,
+                    x0, x1,
+                    dx, keep
+                );
+            }
+
+        // ==================================
+        // RGB565
+        // ==================================
+
+        } else {
+
+            uint16_t* dst = s.bLine16[py];
+
+            const uint16_t* src =
+                s.bLine16[py + windY];
+
+            if (decay == 0) {
+
+                windRow<WindRGB565, false>(
+                    dst, src,
+                    x0, x1,
+                    dx, keep
+                );
+
+            } else {
+
+                windRow<WindRGB565, true>(
+                    dst, src,
+                    x0, x1,
+                    dx, keep
+                );
             }
         }
     }
