@@ -3,7 +3,6 @@
 #include <Arduino.h>
 #include "esp_lcd_panel_rgb.h"
 
-#include "fonts/font_def.h"
 #include "structures.h"
 #include "Matrix.h"
 
@@ -48,11 +47,23 @@ class VGA_esp32{
         bool initBG(uint16_t width, uint16_t height);
         void drawBG(int offsetx = 0, int offsety = 0, int height = -1);
 */
+
         // Palette
         void setPalette(uint8_t index, uint8_t r, uint8_t g, uint8_t b);
+        void setPalette(uint8_t index, uint16_t color);
+        uint16_t getPalette(uint8_t index);
+
+        void paletteLoad(uint8_t first, uint16_t count, const uint16_t* data);
+        void paletteRotate(uint8_t first, uint8_t last, int step = 1);
+        void paletteGradient(uint8_t first, uint8_t last, uint16_t color1, uint16_t color2);
+
+        void paletteSave();
+        void paletteReset();
+        void paletteFade(uint8_t brightness, uint8_t first = 0, uint8_t last = 255);        
 
         // Font
-        bool loadFont(const uint8_t* data);
+            bool loadFont(const uint8_t* data);
+            bool loadFont(Font font);
 
         // ------------------------------------------------------------
         // Direct drawing at exact coordinates
@@ -73,6 +84,19 @@ class VGA_esp32{
         void setCursor(int x, int y);
         void setTextColor(uint16_t col);
         void setTextSize(uint8_t size);
+        void setTextSpacing(uint8_t pixels);
+        void setTextShadow(int8_t dx, int8_t dy, uint16_t col);
+        void setTextOutline(uint8_t radius, uint16_t col);
+        void setTextDepth(uint8_t depth, uint16_t col);
+        void setTextGradient(uint16_t top, uint16_t bottom);
+        void setTextBold(uint8_t pixels = 1);
+        void setTextItalic(int8_t pixels = 4);
+        void setTextGlow(uint8_t radius, uint16_t col);
+        void setTextBlink(uint8_t timer);
+        void setTextAlign(uint8_t align); // 0 left, 1 center, 2 right
+        void resetTextEffects();
+        int textWidth(const char* str) const;
+        int textHeight(const char* str) const;
 
         void print(const char* str);
         void print(char ch);
@@ -173,6 +197,9 @@ void blurWind(
         
         friend class Sprite;
 
+        uint16_t _paletteSaved[256];
+        bool _paletteSavedReady = false;
+
         void updateFPS();
         void destroy();
         bool setMode(ScreenMode m);
@@ -189,6 +216,9 @@ void blurWind(
 
         bool destroyFont();
         void drawChar(int x, int y, char ch, uint16_t col);
+        void drawTextPass(int x, int y, const char* str, uint16_t col, int dx, int dy);
+        void drawRasterPass(int x, int y, const char* str, uint16_t col, int dx, int dy, int radius, bool face);
+        void drawTextEffects(int x, int y, const char* str, uint16_t col);
         void putCharScaled(int x, int y, char ch, uint16_t col);
         void drawAffineChar(float dstX, float dstY, char ch, uint16_t col, float rad, float zoomX, float zoomY);
 
@@ -205,6 +235,15 @@ void blurWind(
         BackGround  _bg = {};
 
         Font_Struct _fnt = {};
+        struct TextEffects {
+            uint8_t spacing = 0, outline = 0, depth = 0;
+            int8_t shadowX = 0, shadowY = 0;
+            uint16_t shadowColor = 0, outlineColor = 0, depthColor = 0;
+            bool gradient = false, blink = false;
+            uint8_t bold = 0, glow = 0, timer = 0, align = 0;
+            int8_t italic = 0;
+            uint16_t top = 0, bottom = 0, glowColor = 0;
+        } _textFX;
 
         esp_err_t                   err;
         esp_lcd_rgb_panel_config_t  panel_config = {};

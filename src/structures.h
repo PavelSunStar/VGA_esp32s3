@@ -245,6 +245,19 @@ struct Image{
     int offset      = 0;
 };
 
+enum class Font : uint8_t {
+    Default8x8,
+    Arcade8x8,
+    Arcade8x10,
+    Digital16x24,
+    LCDItalic16x24,
+    VFD16x24,
+    Digital8x16,
+    LCDItalic8x16,
+    VFD8x16,
+    LCDItalic12x16
+};
+
 struct Font_Struct{
     bool    created = false;
     void*   buf = nullptr;

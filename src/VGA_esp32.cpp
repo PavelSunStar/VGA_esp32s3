@@ -117,6 +117,11 @@ bool VGA_esp32::init(ScreenMode m, ColorDepth cd, bool usePal, bool dBuff){
 
     if (!initPanel()) return false;
 
+    Serial.printf("SRAM: %u bytes\n", ESP.getHeapSize());
+    Serial.printf("Free SRAM: %u bytes\n", ESP.getFreeHeap());
+    Serial.printf("PSRAM: %u bytes\n", ESP.getPsramSize());
+    Serial.printf("Free PSRAM: %u bytes\n", ESP.getFreePsram());    
+
     return (_s.inited = true);
 }
 
