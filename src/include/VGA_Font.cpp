@@ -4,6 +4,17 @@
 #include <stdio.h>
 #include <algorithm> 
 
+#include "../fonts/font_def.h"
+#include "../fonts/font_arcade.h"
+#include "../fonts/font_arcade_8x10.h"
+#include "../fonts/font_digital_16x24.h"
+#include "../fonts/font_lcd_italic_16x24.h"
+#include "../fonts/font_vfd_16x24.h"
+#include "../fonts/font_digital_8x16.h"
+#include "../fonts/font_lcd_italic_8x16.h"
+#include "../fonts/font_vfd_8x16.h"
+#include "../fonts/font_lcd_italic_12x16.h"
+
 bool VGA_esp32::destroyFont(){
     auto& f = _fnt;
     if (f.buf)
@@ -12,6 +23,23 @@ bool VGA_esp32::destroyFont(){
     f.created = false;
     return false;
 }
+
+bool VGA_esp32::loadFont(Font font){
+    switch (font){
+        case Font::Default8x8:    return loadFont(FONT_8x8_Def);
+        case Font::Arcade8x8:     return loadFont(FONT_8x8_Arcade);
+        case Font::Arcade8x10:    return loadFont(FONT_8x10_Arcade);
+        case Font::Digital16x24:  return loadFont(FONT_16x24_Digital);
+        case Font::LCDItalic16x24:return loadFont(FONT_16x24_LCDItalic);
+        case Font::VFD16x24:      return loadFont(FONT_16x24_VFD);
+        case Font::Digital8x16:   return loadFont(FONT_8x16_Digital);
+        case Font::LCDItalic8x16: return loadFont(FONT_8x16_LCDItalic);
+        case Font::VFD8x16:       return loadFont(FONT_8x16_VFD);
+        case Font::LCDItalic12x16: return loadFont(FONT_12x16_LCDItalic);
+    }
+    return false;
+}
+
 bool VGA_esp32::loadFont(const uint8_t* data){
     destroyFont();
     if (!data)
@@ -31,7 +59,7 @@ bool VGA_esp32::loadFont(const uint8_t* data){
     bytesPerRow * f.height;
     f.size =
     bytesPerChar * 256u;
-    if (!(f.buf = allocateMemory(f.size, false, true)))
+    if (!(f.buf = allocateMemory(f.size, true, true)))
     return destroyFont();
     memcpy( f.buf, data, f.size );
     f.created = true;
@@ -299,7 +327,111 @@ void VGA_esp32::drawChar( int x, int y, char ch, uint16_t col ){
         putCharScaled( x, y, ch, col );
     }
 }
-void VGA_esp32::putString( int x, int y, const char* str, uint16_t col ){
+void VGA_esp32::drawTextPass( int x, int y, const char* str, uint16_t col, int dx, int dy ){
+    if (!str || !_fnt.created)
+    return;
+    auto& f = _fnt;
+    auto& s = _s;
+    const int charW =
+    f.width * f.textSize;
+    const int charH =
+    f.height * f.textSize;
+    int px = x;
+    int py = y;
+    while (*str){
+        char ch =
+        *str++;
+        if (ch == '\n'){
+            px = x;
+            py += charH;
+            if (py > s.vpY1)
+            break;
+            continue;
+        }
+        if (ch == '\r')
+        continue;
+        drawChar( px + dx, py + dy, ch, col );
+        px += charW + _textFX.spacing;
+        if ( px + charW - 1 > s.vpX1 ){
+            px = x;
+            py += charH;
+            if (py > s.vpY1)
+            break;
+        }
+    }
+}
+// Interpolate native RGB components (no framebuffer reads).
+static uint16_t mixFontColor(uint16_t a, uint16_t b, int n, int d, bool eight){
+    if (d <= 0) return a;
+    int rs = eight ? 5 : 11, gs = eight ? 2 : 5;
+    int rm = eight ? 7 : 31, gm = eight ? 7 : 63, bm = eight ? 3 : 31;
+    int r = (((a >> rs)&rm)*(d-n) + ((b >> rs)&rm)*n + d/2)/d;
+    int g = (((a >> gs)&gm)*(d-n) + ((b >> gs)&gm)*n + d/2)/d;
+    int bl = ((a&bm)*(d-n) + (b&bm)*n + d/2)/d;
+    return (r<<rs)|(g<<gs)|bl;
+}
+
+void VGA_esp32::drawRasterPass(int x, int y, const char* str, uint16_t col,
+                               int dx, int dy, int radius, bool face){
+    auto& f = _fnt; auto& s = _s; const auto& e = _textFX;
+    if (!str || !s.inited || !f.created || !f.buf) return;
+    const int z = f.textSize, w = f.width*z, h = f.height*z;
+    if (!z || !w || !h) return;
+    const int stride = (f.width+7)>>3;
+    const bool eight = s.usePal || s.bpp == BPP_8;
+    int px=x, py=y;
+    while (*str){
+        uint8_t ch = (uint8_t)*str++;
+        if (ch=='\r') continue;
+        if (ch=='\n'){ px=x; py+=h; continue; }
+        if (px != x && px+w-1>s.vpX1){ px=x; py+=h; }
+        if (py+dy-radius>s.vpY1) break;
+        const uint8_t* glyph = (const uint8_t*)f.buf + ch*stride*f.height;
+        for (int row=0; row<h; ++row){
+            int yy=py+dy+row;
+            if (yy+radius<s.vpY0 || yy-radius>s.vpY1) continue;
+            const uint8_t* bits=glyph+(row/z)*stride;
+            int shift=e.italic*(h-1-row)/std::max(1,h-1);
+            uint16_t c=face && e.gradient && !s.usePal ? mixFontColor(e.top,e.bottom,row,h-1,eight) : col;
+            for (int k=0;k<f.width;){
+                if (!(bits[k>>3] & (0x80>>(k&7)))){ ++k; continue; }
+                int start=k++;
+                while(k<f.width && (bits[k>>3] & (0x80>>(k&7)))) ++k;
+                int left=px+dx+shift+start*z, right=px+dx+shift+k*z-1+e.bold;
+                for(int v=-radius;v<=radius;++v){
+                    int spread=radius-abs(v)/2;
+                    int ry=yy+v;
+                    if(ry<s.vpY0 || ry>s.vpY1) continue;
+                    int l=std::max(left-spread,(int)s.vpX0), r=std::min(right+spread,(int)s.vpX1);
+                    if(l>r) continue;
+                    if(eight) memset(&s.bLine8[ry][l],(uint8_t)c,r-l+1);
+                    else std::fill_n(&s.bLine16[ry][l],r-l+1,c);
+                }
+            }
+        }
+        px+=w+e.spacing;
+    }
+}
+
+void VGA_esp32::drawTextEffects(int x, int y, const char* str, uint16_t col){
+    const auto& e = _textFX;
+    if (e.shadowX || e.shadowY) drawRasterPass(x,y,str,e.shadowColor,e.shadowX,e.shadowY,0,false);
+    for(int d=e.depth;d>0;--d) drawRasterPass(x,y,str,e.depthColor,d,d,0,false);
+    for(int r=e.glow;r>0;--r){
+        uint16_t c=_s.usePal ? e.glowColor : mixFontColor(e.glowColor,0,r-1,std::max(1,(int)e.glow),_s.bpp==BPP_8);
+        drawRasterPass(x,y,str,c,0,0,r,false);
+    }
+    if(e.outline) drawRasterPass(x,y,str,e.outlineColor,0,0,e.outline,false);
+    drawRasterPass(x,y,str,col,0,0,0,true);
+}
+
+void VGA_esp32::putString(int x, int y, const char* str, uint16_t col){
+    if (_textFX.blink && !Triger(_textFX.timer)) return;
+    if (_textFX.align == 1) x -= textWidth(str)/2;
+    else if (_textFX.align == 2) x -= textWidth(str);
+    if (!_textFX.shadowX && !_textFX.shadowY && !_textFX.depth && !_textFX.outline && !_textFX.gradient && !_textFX.bold && !_textFX.italic && !_textFX.glow){
+        if (_textFX.spacing){ drawTextPass(x, y, str, col, 0, 0); return; }
+
     if (!str || !_fnt.created)
     return;
     auto& f = _fnt;
@@ -331,7 +463,43 @@ void VGA_esp32::putString( int x, int y, const char* str, uint16_t col ){
             break;
         }
     }
+    } else drawTextEffects(x, y, str, col);
 }
+
+void VGA_esp32::setTextSpacing(uint8_t pixels){ _textFX.spacing = pixels; }
+void VGA_esp32::setTextShadow(int8_t dx, int8_t dy, uint16_t col){
+    _textFX.shadowX = dx; _textFX.shadowY = dy; _textFX.shadowColor = col;
+}
+void VGA_esp32::setTextOutline(uint8_t radius, uint16_t col){
+    _textFX.outline = radius > 4 ? 4 : radius; _textFX.outlineColor = col;
+}
+void VGA_esp32::setTextDepth(uint8_t depth, uint16_t col){
+    _textFX.depth = depth > 16 ? 16 : depth; _textFX.depthColor = col;
+}
+void VGA_esp32::setTextGradient(uint16_t top,uint16_t bottom){ _textFX.gradient=true; _textFX.top=top; _textFX.bottom=bottom; }
+void VGA_esp32::setTextBold(uint8_t pixels){ _textFX.bold=std::min(8,(int)pixels); }
+void VGA_esp32::setTextItalic(int8_t pixels){ _textFX.italic=std::max(-32,std::min(32,(int)pixels)); }
+void VGA_esp32::setTextGlow(uint8_t radius,uint16_t col){ _textFX.glow=std::min(4,(int)radius); _textFX.glowColor=col; }
+void VGA_esp32::setTextBlink(uint8_t timer){ _textFX.blink=true; _textFX.timer=std::min(31,(int)timer); }
+void VGA_esp32::setTextAlign(uint8_t align){ _textFX.align=align<=2?align:0; }
+void VGA_esp32::resetTextEffects(){ _textFX = TextEffects{}; }
+int VGA_esp32::textWidth(const char* str) const {
+    if (!str || !_fnt.created) return 0;
+    int n = 0, best = 0;
+    const int w = _fnt.width * _fnt.textSize;
+    for (; *str; str++){
+        if (*str == '\n'){ best = std::max(best, n); n = 0; }
+        else if (*str != '\r') n += w + (n ? _textFX.spacing : 0);
+    }
+    return std::max(best, n);
+}
+int VGA_esp32::textHeight(const char* str) const {
+    if (!str || !*str || !_fnt.created) return 0;
+    int lines = 1;
+    for (; *str; str++) if (*str == '\n') lines++;
+    return lines * _fnt.height * _fnt.textSize;
+}
+
 void VGA_esp32::putInt( int x, int y, int value, uint16_t col ){
     char buf[16];
     snprintf( buf, sizeof(buf), "%d", value );
@@ -396,9 +564,12 @@ void VGA_esp32::print(char ch){
     }
     if (ch == '\r')
     return;
-    drawChar( f.cursorX, f.cursorY, ch, f.textColor );
+    if (_textFX.shadowX || _textFX.shadowY || _textFX.depth || _textFX.outline){
+        const char str[] = {ch, 0};
+        drawTextEffects(f.cursorX, f.cursorY, str, f.textColor);
+    } else drawChar( f.cursorX, f.cursorY, ch, f.textColor );
     f.cursorX +=
-    charW;
+    charW + _textFX.spacing;
     if ( f.cursorX + charW - 1 > s.vpX1 ){
         f.cursorX =
         f.cursorStartX;

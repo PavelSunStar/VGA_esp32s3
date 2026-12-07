@@ -1474,31 +1474,23 @@ void VGA_esp32::fillCircle(int xc, int yc, int r, uint16_t col){
     if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
         yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
-    int x = 0;
-    int y = r;
-    int d = 3 - (r << 1);
+    int x = r;
+    int rr = r*r + r;
+    int xx = x*x;
+    int yy = 0;
 
     hLine(xc - r, yc, xc + r, col);
 
-    while (y >= x){
-        if (x > 0){
-            hLine(xc - y, yc + x, xc + y, col);
-            hLine(xc - y, yc - x, xc + y, col);
+    for (int y = 1; y <= r; y++){
+        yy += (y << 1) - 1;
+
+        while (xx + yy > rr){
+            xx -= (x << 1) - 1;
+            x--;
         }
 
-        if (y > x){
-            hLine(xc - x, yc + y, xc + x, col);
-            hLine(xc - x, yc - y, xc + x, col);
-        }
-
-        x++;
-
-        if (d > 0){
-            y--;
-            d += ((x - y) << 2) + 10;
-        } else {
-            d += (x << 2) + 6;
-        }
+        hLine(xc - x, yc + y, xc + x, col);
+        hLine(xc - x, yc - y, xc + x, col);
     }
 }
 
