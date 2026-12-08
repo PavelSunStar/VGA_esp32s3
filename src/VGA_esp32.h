@@ -5,6 +5,7 @@
 
 #include "structures.h"
 #include "Matrix.h"
+#include "Vector.h"
 
 class VGA_esp32{
     public:
