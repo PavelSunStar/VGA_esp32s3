@@ -1,5 +1,11 @@
 #include "../VGA_esp32.h"
 #include "../colorConverter.h"
+#include <memory>
+#include <limits.h>
+#include <stdlib.h>
+#include <math.h>
+#include <algorithm>
+#include <string.h>
 
 void VGA_esp32::testRGB(){
     auto& s = _s;
@@ -313,7 +319,7 @@ void VGA_esp32::hLine(int x0, int y, int x1, uint16_t col){
 
 void VGA_esp32::hLineLen(int x, int y, int len, uint16_t col){
     if (len <= 0) return;
-    hLine(x, y, x + len - 1, col);
+    hLine(x, y, (int)std::min<int64_t>(INT_MAX, (int64_t)x + len - 1), col);
 }
 
 void VGA_esp32::vLine(int x, int y0, int y1, uint16_t col){
@@ -393,7 +399,7 @@ void VGA_esp32::vLine(int x, int y0, int y1, uint16_t col){
 
 void VGA_esp32::vLineLen(int x, int y, int len, uint16_t col){
     if (len <= 0) return;
-    vLine(x, y, y + len - 1, col);
+    vLine(x, y, (int)std::min<int64_t>(INT_MAX, (int64_t)y + len - 1), col);
 }
 
 void VGA_esp32::rect(int x0, int y0, int x1, int y1, uint16_t col){
@@ -883,6 +889,26 @@ void VGA_esp32::line(
         (y0 > s.vpY1 && y1 > s.vpY1))
         return;
 
+    // Clip only pathological long lines; normal clipped lines retain
+    // the original Bresenham pixel phase and fast path.
+    if (llabs((int64_t)x1 - x0) > 32767 || llabs((int64_t)y1 - y0) > 32767){
+        double ax = x0, ay = y0, dx = (double)x1 - x0, dy = (double)y1 - y0;
+        double t0 = 0.0, t1 = 1.0;
+        auto clip = [&](double p, double q){
+            if (p == 0.0) return q >= 0.0;
+            double t = q / p;
+            if (p < 0.0) t0 = std::max(t0, t);
+            else t1 = std::min(t1, t);
+            return t0 <= t1;
+        };
+        if (!clip(-dx, ax - s.vpX0) || !clip(dx, s.vpX1 - ax) ||
+            !clip(-dy, ay - s.vpY0) || !clip(dy, s.vpY1 - ay)) return;
+        x0 = (int)round(ax + dx*t0); y0 = (int)round(ay + dy*t0);
+        x1 = (int)round(ax + dx*t1); y1 = (int)round(ay + dy*t1);
+        line(x0, y0, x1, y1, col);
+        return;
+    }
+
     const int dx = abs(x1 - x0);
     const int dy = abs(y1 - y0);
 
@@ -1265,6 +1291,29 @@ void VGA_esp32::fillTriangle(
         return;
     }
 
+    // 16.16 fast path is bounded; very large off-screen inputs use a
+    // clipped floating-point fallback rather than overflowing signed arithmetic.
+    if (minX < -8191 || maxX > 8191 || y0 < -8191 || y2 > 8191){
+        const int ya = std::max(y0, s.vpY0);
+        const int yb = std::min(y2, s.vpY1);
+        for (int y = ya; y <= yb; ++y){
+            if (y == y2){
+                hLine(y1 == y2 ? x1 : x2, y, x2, col);
+                continue;
+            }
+            double a = x0 + ((double)x2 - x0) * ((double)y - y0) / ((double)y2 - y0);
+            double b;
+            if (y < y1)
+                b = x0 + ((double)x1 - x0) * ((double)y - y0) / ((double)y1 - y0);
+            else
+                b = x1 + ((double)x2 - x1) * ((double)y - y1) / ((double)y2 - y1);
+            double l = std::max<double>(s.vpX0, floor(std::min(a,b)));
+            double r = std::min<double>(s.vpX1, floor(std::max(a,b)));
+            if (l <= r) hLine((int)l, y, (int)r, col);
+        }
+        return;
+    }
+
     constexpr int32_t FP = 65536;
 
     // Long edge 0 -> 2
@@ -1326,7 +1375,7 @@ void VGA_esp32::fillTriangle(
     // ========================================
 
     const int ys = std::max(y1, vpY0);
-    const int ye = std::min(y2, vpY1);
+    const int ye = std::min(y2 - 1, vpY1);
 
     if (ys <= ye){
 
@@ -1364,12 +1413,16 @@ void VGA_esp32::fillTriangle(
             );
         }
     }
+    // Do not lose the final vertex to fixed-point truncation.
+    if (y2 >= vpY0 && y2 <= vpY1)
+        hLine(y1 == y2 ? x1 : x2, y2, x2, col);
 }
 
 void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
     auto& s = _s;
 
     if (!s.inited || r < 0) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -1408,7 +1461,7 @@ void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
                     d += (x << 1) + 1;
                 } else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
 
@@ -1430,7 +1483,7 @@ void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
                     d += (x << 1) + 1;
                 } else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
         }
@@ -1456,7 +1509,7 @@ void VGA_esp32::circle(int xc, int yc, int r, uint16_t col){
             d += (x << 1) + 1;
         } else {
             y--;
-            d += ((x - y) << 1) + 1;
+            d += (2 * (x - y)) + 1;
         }
     }
 }
@@ -1465,6 +1518,7 @@ void VGA_esp32::fillCircle(int xc, int yc, int r, uint16_t col){
     auto& s = _s;
 
     if (!s.inited || r < 0) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -1474,21 +1528,18 @@ void VGA_esp32::fillCircle(int xc, int yc, int r, uint16_t col){
     if (xc + r < s.vpX0 || xc - r > s.vpX1 ||
         yc + r < s.vpY0 || yc - r > s.vpY1) return;
 
+    // Small/normal circles: integer monotonic scan, no sqrt per row.
     int x = r;
-    int rr = r*r + r;
-    int xx = x*x;
+    const int rr = r * r + r;
+    int xx = x * x;
     int yy = 0;
-
     hLine(xc - r, yc, xc + r, col);
-
-    for (int y = 1; y <= r; y++){
-        yy += (y << 1) - 1;
-
-        while (xx + yy > rr){
-            xx -= (x << 1) - 1;
-            x--;
+    for (int y = 1; y <= r; ++y){
+        yy += 2 * y - 1;
+        while (x > 0 && xx + yy > rr){
+            xx -= 2 * x - 1;
+            --x;
         }
-
         hLine(xc - x, yc + y, xc + x, col);
         hLine(xc - x, yc - y, xc + x, col);
     }
@@ -1498,6 +1549,8 @@ void VGA_esp32::thickLine(int x0, int y0, int x1, int y1, int width, uint16_t co
     auto& s = _s;
 
     if (!s.inited || width <= 0) return;
+    if (width > 32768 || x0 < -1048576 || x0 > 1048576 || x1 < -1048576 || x1 > 1048576 ||
+        y0 < -1048576 || y0 > 1048576 || y1 < -1048576 || y1 > 1048576) return;
 
     if (width == 1){
         line(x0, y0, x1, y1, col);
@@ -1537,6 +1590,10 @@ void VGA_esp32::thickLine(int x0, int y0, int x1, int y1, int width, uint16_t co
 void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
     auto& s = _s;
     if (!s.inited) return;
+    // Avoid overflow in dimension and midpoint calculations.
+    if (x0 < -1048576 || x0 > 1048576 || x1 < -1048576 || x1 > 1048576 ||
+        y0 < -1048576 || y0 > 1048576 || y1 < -1048576 || y1 > 1048576) return;
+    if (r > 16384) r = 16384;
 
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
@@ -1598,7 +1655,7 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
                 if (d < 0) d += (x << 1) + 1;
                 else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
         } else {
@@ -1620,7 +1677,7 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
                 if (d < 0) d += (x << 1) + 1;
                 else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
         }
@@ -1647,7 +1704,7 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
         if (d < 0) d += (x << 1) + 1;
         else {
             y--;
-            d += ((x - y) << 1) + 1;
+            d += (2 * (x - y)) + 1;
         }
     }
 }
@@ -1655,6 +1712,10 @@ void VGA_esp32::roundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
 void VGA_esp32::fillRoundRect(int x0, int y0, int x1, int y1, int r, uint16_t col){
     auto& s = _s;
     if (!s.inited) return;
+    // Avoid overflow in dimension and midpoint calculations.
+    if (x0 < -1048576 || x0 > 1048576 || x1 < -1048576 || x1 > 1048576 ||
+        y0 < -1048576 || y0 > 1048576 || y1 < -1048576 || y1 > 1048576) return;
+    if (r > 16384) r = 16384;
 
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
@@ -1683,37 +1744,24 @@ void VGA_esp32::fillRoundRect(int x0, int y0, int x1, int y1, int r, uint16_t co
     // Центральная часть
     fillRect(x0, y0 + r, x1, y1 - r, col);
 
-    int x = 0;
-    int y = r;
-    int d = 3 - (r << 1);
-
-    while (y >= x){
-        // Строки ближе к центру закругления
-        if (x > 0){
-            hLine(xl - y, y0 + r - x, xr + y, col);
-            hLine(xl - y, y1 - r + x, xr + y, col);
+    int x = r;
+    const int64_t rr = (int64_t)r * r + r;
+    int64_t xx = (int64_t)x * x;
+    for (int dy = 1; dy <= r; ++dy){
+        const int64_t yy = (int64_t)dy * dy;
+        while (x > 0 && xx + yy > rr){
+            xx -= 2LL * x - 1;
+            --x;
         }
-
-        // Строки ближе к верхнему/нижнему краю
-        if (y > x){
-            hLine(xl - x, y0 + r - y, xr + x, col);
-            hLine(xl - x, y1 - r + y, xr + x, col);
-        }
-
-        x++;
-
-        if (d > 0){
-            y--;
-            d += ((x - y) << 2) + 10;
-        } else {
-            d += (x << 2) + 6;
-        }
+        hLine(xl - x, y0 + r - dy, xr + x, col);
+        hLine(xl - x, y1 - r + dy, xr + x, col);
     }
 }
 
 void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
     auto& s = _s;
     if (!s.inited || rx < 0 || ry < 0) return;
+    if (rx > 16384 || ry > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (rx == 0 && ry == 0){
         putPixel(xc, yc, col);
@@ -1778,6 +1826,11 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
                 4LL * rx2 * ry2;
 
             while (y >= 0){
+                if (y == 0 && x < rx){
+                    hLine(xc - rx, yc, xc - x, col);
+                    hLine(xc + x, yc, xc + rx, col);
+                    break;
+                }
                 s.bLine8[yc + y][xc + x] = color;
                 s.bLine8[yc + y][xc - x] = color;
                 s.bLine8[yc - y][xc + x] = color;
@@ -1819,6 +1872,11 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
                 4LL * rx2 * ry2;
 
             while (y >= 0){
+                if (y == 0 && x < rx){
+                    hLine(xc - rx, yc, xc - x, col);
+                    hLine(xc + x, yc, xc + rx, col);
+                    break;
+                }
                 s.bLine16[yc + y][xc + x] = col;
                 s.bLine16[yc + y][xc - x] = col;
                 s.bLine16[yc - y][xc + x] = col;
@@ -1863,6 +1921,11 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
         4LL * rx2 * ry2;
 
     while (y >= 0){
+        if (y == 0 && x < rx){
+            hLine(xc - rx, yc, xc - x, col);
+            hLine(xc + x, yc, xc + rx, col);
+            break;
+        }
         putPixel(xc + x, yc + y, col);
         putPixel(xc - x, yc + y, col);
         putPixel(xc + x, yc - y, col);
@@ -1883,6 +1946,7 @@ void VGA_esp32::ellipse(int xc, int yc, int rx, int ry, uint16_t col){
 void VGA_esp32::fillEllipse(int xc, int yc, int rx, int ry, uint16_t col){
     auto& s = _s;
     if (!s.inited || rx < 0 || ry < 0) return;
+    if (rx > 16384 || ry > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (rx == 0 && ry == 0){
         putPixel(xc, yc, col);
@@ -1902,37 +1966,31 @@ void VGA_esp32::fillEllipse(int xc, int yc, int rx, int ry, uint16_t col){
     if (xc + rx < s.vpX0 || xc - rx > s.vpX1 ||
         yc + ry < s.vpY0 || yc - ry > s.vpY1) return;
 
-    int64_t rx2 = (int64_t)rx * rx;
-    int64_t ry2 = (int64_t)ry * ry;
-    int64_t rr  = rx2 * ry2;
-
+    // Smooth filled ellipse; use the same radial tolerance as fillCircle.
+    // 64-bit products are safe for the bounded radii above.
+    const int64_t rx2 = (int64_t)rx * rx;
+    const int64_t ry2 = (int64_t)ry * ry;
+    const int64_t rr = rx2 * ry2;
+    const int64_t limit = rr + rr / std::max(rx, ry);
     int x = rx;
-
-    // Центральная строка чуть короче:
-    // убираем одиночные крайние точки слева/справа
-    hLine(xc - rx + 1, yc, xc + rx - 1, col);
-
-    for (int y = 1; y < ry; y++){
-        int64_t yy = (int64_t)y * y;
-
-        while (x > 0 &&
-              (int64_t)x * x * ry2 + yy * rx2 > rr){
-            x--;
+    int64_t xx = rx2 * ry2;
+    int64_t yy = 0;
+    hLine(xc - x, yc, xc + x, col);
+    for (int y = 1; y <= ry; ++y){
+        yy += (2LL * y - 1) * rx2;
+        while (x > 0 && xx + yy > limit){
+            xx -= (2LL * x - 1) * ry2;
+            --x;
         }
-
-        if (x <= 0) continue;
-
         hLine(xc - x, yc - y, xc + x, col);
         hLine(xc - x, yc + y, xc + x, col);
     }
-
-    // y = ±ry специально не рисуем:
-    // убираем одиночные точки сверху и снизу
 }
 
 void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_t col){
     auto& s = _s;
     if (!s.inited || r < 0) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -1965,7 +2023,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
     int32_t ex = (int32_t)roundf(cosf(a1) * SCALE);
     int32_t ey = (int32_t)roundf(sinf(a1) * SCALE);
 
-    bool wrap = startAngle > endAngle;
+    const int sweep = (endAngle - startAngle + 360) % 360;
 
     auto inArc = [&](int px, int py) -> bool {
         if (fullCircle) return true;
@@ -1973,10 +2031,10 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
         int32_t dx = px - xc;
         int32_t dy = py - yc;
 
-        int32_t crossStart = sx * dy - sy * dx;
-        int32_t crossEnd   = ex * dy - ey * dx;
+        int64_t crossStart = (int64_t)sx * dy - (int64_t)sy * dx;
+        int64_t crossEnd   = (int64_t)ex * dy - (int64_t)ey * dx;
 
-        if (!wrap)
+        if (sweep <= 180)
             return crossStart >= 0 && crossEnd <= 0;
 
         return crossStart >= 0 || crossEnd <= 0;
@@ -2016,7 +2074,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
                     d += (x << 1) + 1;
                 } else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
         } else {
@@ -2042,7 +2100,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
                     d += (x << 1) + 1;
                 } else {
                     y--;
-                    d += ((x - y) << 1) + 1;
+                    d += (2 * (x - y)) + 1;
                 }
             }
         }
@@ -2073,7 +2131,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
             d += (x << 1) + 1;
         } else {
             y--;
-            d += ((x - y) << 1) + 1;
+            d += (2 * (x - y)) + 1;
         }
     }
 }
@@ -2081,6 +2139,7 @@ void VGA_esp32::arc(int xc, int yc, int r, int startAngle, int endAngle, uint16_
 void VGA_esp32::pie(int xc, int yc, int r, int startAngle, int endAngle, uint16_t col){
     auto& s = _s;
     if (!s.inited || r < 0) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -2125,6 +2184,7 @@ void VGA_esp32::pie(int xc, int yc, int r, int startAngle, int endAngle, uint16_
 void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uint16_t col){
     auto& s = _s;
     if (!s.inited || r < 0) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -2152,41 +2212,11 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
     constexpr int SCALE = 32767;
 
     // -------------------------------------------------------
-    // Сначала строим ширину круга для каждой строки.
-    // Используем тот же midpoint/Bresenham, что fillCircle().
+    // Ширина видимой строки по тому же правилу, что fillCircle().
     // -------------------------------------------------------
 
-    int diameter = (r << 1) + 1;
-
-    // r=200 -> всего 401 int = ~1.6 KB
-    int *span = (int*)alloca(diameter * sizeof(int));
-
-    for (int i = 0; i < diameter; i++)
-        span[i] = -1;
-
-    int x = 0;
-    int y = r;
-    int d = 3 - (r << 1);
-
-    while (y >= x){
-
-        // строки yc +/- x имеют ширину +/- y
-        span[r + x] = std::max(span[r + x], y);
-        span[r - x] = std::max(span[r - x], y);
-
-        // строки yc +/- y имеют ширину +/- x
-        span[r + y] = std::max(span[r + y], x);
-        span[r - y] = std::max(span[r - y], x);
-
-        x++;
-
-        if (d > 0){
-            y--;
-            d += ((x - y) << 2) + 10;
-        }else{
-            d += (x << 2) + 6;
-        }
-    }
+    // No radius-sized stack allocation. Match fillCircle's coverage.
+    const double rr = (double)r * r + r;
 
     // -------------------------------------------------------
     // Заполнение сектора <= 180°
@@ -2210,8 +2240,8 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
 
             int dy = py - yc;
 
-            // Берём X из midpoint-circle вместо sqrt()
-            int xr = span[dy + r];
+            // Ширина текущей строки круга
+            int xr = (int)std::min<double>(r, sqrt(std::max(0.0, rr - (double)dy * dy)));
 
             if (xr < 0) continue;
 
@@ -2293,7 +2323,8 @@ void VGA_esp32::fillPie(int xc, int yc, int r, int startAngle, int endAngle, uin
 
 void VGA_esp32::polygon(int xc, int yc, int r, int sides, int angle, uint16_t col){
     auto& s = _s;
-    if (!s.inited || r < 0 || sides < 3) return;
+    if (!s.inited || r < 0 || sides < 3 || sides > 32768) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -2302,7 +2333,7 @@ void VGA_esp32::polygon(int xc, int yc, int r, int sides, int angle, uint16_t co
 
     constexpr float DEG = 0.01745329251994329577f;
 
-    float a = angle * DEG;
+    float a = (angle % 360) * DEG;
     float step = (360.0f / sides) * DEG;
 
     // Начальный вектор
@@ -2341,7 +2372,8 @@ void VGA_esp32::polygon(int xc, int yc, int r, int sides, int angle, uint16_t co
 
 void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_t col){
     auto& s = _s;
-    if (!s.inited || r < 0 || sides < 3) return;
+    if (!s.inited || r < 0 || sides < 3 || sides > 32768) return;
+    if (r > 16384 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     if (r == 0){
         putPixel(xc, yc, col);
@@ -2353,7 +2385,7 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
 
     constexpr float DEG = 0.01745329251994329577f;
 
-    float a = angle * DEG;
+    float a = (angle % 360) * DEG;
     float step = (360.0f / sides) * DEG;
 
     float vx = cosf(a) * r;
@@ -2366,8 +2398,11 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
     // Вершины
     // -----------------------------------------------------
 
-    int* px = (int*)alloca(sides * sizeof(int));
-    int* py = (int*)alloca(sides * sizeof(int));
+    std::unique_ptr<int, decltype(&free)> vertices(
+        (int*)malloc((size_t)sides * 2 * sizeof(int)), &free);
+    if (!vertices) return;
+    int* px = vertices.get();
+    int* py = px + sides;
 
     px[0] = xc + (int)roundf(vx);
     py[0] = yc + (int)roundf(vy);
@@ -2404,8 +2439,11 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
     // Левая и правая граница каждой строки
     // -----------------------------------------------------
 
-    int* left  = (int*)alloca(height * sizeof(int));
-    int* right = (int*)alloca(height * sizeof(int));
+    std::unique_ptr<int, decltype(&free)> spans(
+        (int*)malloc((size_t)height * 2 * sizeof(int)), &free);
+    if (!spans) return;
+    int* left = spans.get();
+    int* right = left + height;
 
     for (int i = 0; i < height; i++){
         left[i]  = INT_MAX;
@@ -2454,11 +2492,11 @@ void VGA_esp32::fillPolygon(int xc, int yc, int r, int sides, int angle, uint16_
 
         // 16.16 fixed point
         int64_t xFixed =
-            ((int64_t)x0 << 16) +
-            ((int64_t)dx * (ya - y0) << 16) / dy;
+            ((int64_t)x0 * 65536) +
+            ((int64_t)dx * (ya - y0) * 65536) / dy;
 
         int64_t stepFixed =
-            ((int64_t)dx << 16) / dy;
+            ((int64_t)dx * 65536) / dy;
 
         for (int y = ya; y <= yb; y++){
             int xx = (int)((xFixed + 0x8000) >> 16);
@@ -2504,12 +2542,22 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
         int16_t y;
     };
 
-    constexpr int STACK_SIZE = 2048;
+    int capacity = 256;
 
-    Span* stack = (Span*)malloc(STACK_SIZE * sizeof(Span));
+    Span* stack = (Span*)malloc(capacity * sizeof(Span));
     if (!stack) return;
 
     int sp = 0;
+    auto reserveSpan = [&]() -> bool {
+        if (sp < capacity) return true;
+        if (capacity > INT_MAX / 2 / (int)sizeof(Span)) return false;
+        int next = capacity * 2;
+        Span* p = (Span*)realloc(stack, (size_t)next * sizeof(Span));
+        if (!p) return false;
+        stack = p;
+        capacity = next;
+        return true;
+    };
 
     // ========================================================
     // 8 BIT / PALETTE
@@ -2596,6 +2644,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
                     // Быстрая заливка 8-bit
                     // ----------------------------------------
 
+                    if (!reserveSpan()){ free(stack); return; }
                     memset(
                         scan + start,
                         newCol,
@@ -2603,13 +2652,8 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
                     );
 
                     // ----------------------------------------
-                    // Проверка переполнения стека
+                    // Добавление span в рабочий стек
                     // ----------------------------------------
-
-                    if (sp >= STACK_SIZE){
-                        free(stack);
-                        return;
-                    }
 
                     stack[sp++] = {
                         (int16_t)start,
@@ -2656,7 +2700,8 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
                 (uint32_t)color |
                 ((uint32_t)color << 16);
 
-            uint32_t* dst32 = (uint32_t*)dst;
+            typedef uint32_t Alias32 __attribute__((may_alias));
+            Alias32* dst32 = (Alias32*)dst;
 
             while (count >= 2){
                 *dst32++ = color32;
@@ -2744,6 +2789,7 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
                     // Быстрая RGB565 заливка
                     // ----------------------------------------
 
+                    if (!reserveSpan()){ free(stack); return; }
                     fill16(
                         scan + start,
                         end - start + 1,
@@ -2751,13 +2797,8 @@ void VGA_esp32::floodFill(int x, int y, uint16_t col){
                     );
 
                     // ----------------------------------------
-                    // Проверка переполнения стека
+                    // Добавление span в рабочий стек
                     // ----------------------------------------
-
-                    if (sp >= STACK_SIZE){
-                        free(stack);
-                        return;
-                    }
 
                     stack[sp++] = {
                         (int16_t)start,
@@ -2778,6 +2819,7 @@ void VGA_esp32::star(int x, int y, int radius, int sides, int rotation, uint16_t
     auto& s = _s;
 
     if (!s.inited || radius < 0 || sides < 2) return;
+    if (radius > 16384 || sides > 32768 || x < -1048576 || x > 1048576 || y < -1048576 || y > 1048576) return;
 
     if (radius == 0){
         putPixel(x, y, col);
@@ -2799,7 +2841,7 @@ void VGA_esp32::star(int x, int y, int radius, int sides, int rotation, uint16_t
 
     // Угол между соседними вершинами
     float step = (180.0f / sides) * DEG;
-    float angle = rotation * DEG;
+    float angle = (rotation % 360) * DEG;
 
     // ========================================================
     // Начальный единичный вектор
@@ -2880,6 +2922,7 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
     auto& s = _s;
 
     if (!s.inited || radius < 0 || sides < 2) return;
+    if (radius > 16384 || sides > 32768 || xc < -1048576 || xc > 1048576 || yc < -1048576 || yc > 1048576) return;
 
     constexpr int MAX_SIDES = 64;
     constexpr int MAX_EDGES = MAX_SIDES * 2;
@@ -2900,17 +2943,21 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
     struct Edge{
         int16_t yStart;
         int16_t yEnd;
-        int32_t x;
-        int32_t dx;
+        int64_t x;
+        int64_t dx;
     };
 
-    int16_t px[MAX_EDGES];
-    int16_t py[MAX_EDGES];
-
-    Edge edges[MAX_EDGES];
-    Edge active[MAX_EDGES];
-
-    int16_t nodes[MAX_EDGES];
+    struct Work {
+        int px[MAX_EDGES], py[MAX_EDGES], nodes[MAX_EDGES];
+        Edge edges[MAX_EDGES], active[MAX_EDGES];
+    };
+    std::unique_ptr<Work, decltype(&free)> work((Work*)malloc(sizeof(Work)), &free);
+    if (!work) return;
+    int* px = work->px;
+    int* py = work->py;
+    int* nodes = work->nodes;
+    Edge* edges = work->edges;
+    Edge* active = work->active;
 
     int count = sides << 1;
 
@@ -2920,7 +2967,7 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
 
     float innerRadius = radius * 0.45f;
 
-    float angle = rotation * DEG;
+    float angle = (rotation % 360) * DEG;
     float step = (180.0f / sides) * DEG;
 
     float vx = cosf(angle);
@@ -2938,8 +2985,8 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
         int xx = xc + (int)roundf(vx * r);
         int yy = yc + (int)roundf(vy * r);
 
-        px[i] = (int16_t)xx;
-        py[i] = (int16_t)yy;
+        px[i] = xx;
+        py[i] = yy;
 
         if (yy < minY) minY = yy;
         if (yy > maxY) maxY = yy;
@@ -2959,6 +3006,12 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
     int drawMaxY = std::min(maxY, s.vpY1);
 
     if (drawMinY > drawMaxY) return;
+
+    // Include horizontal boundary edges and isolated uppermost vertices.
+    for (int i = 0, j = count - 1; i < count; j = i++){
+        if (py[i] == py[j]) hLine(px[j], py[i], px[i], col);
+        else if (py[i] == minY) putPixel(px[i], py[i], col);
+    }
 
     // ========================================================
     // Формируем Edge Table
@@ -3002,13 +3055,10 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
         e.yEnd = (int16_t)yEnd;
 
         // X increment для каждой следующей строки, 16.16
-        e.dx = (int32_t)(((int64_t)dx << 16) / dy);
+        e.dx = ((int64_t)dx * 65536) / dy;
 
         // Начальный X на yStart
-        e.x = (int32_t)(
-            ((int64_t)x0 << 16) +
-            (int64_t)e.dx * (yStart - y0)
-        );
+        e.x = (int64_t)x0 * 65536 + e.dx * (yStart - y0);
     }
 
     // ========================================================
@@ -3071,14 +3121,14 @@ void VGA_esp32::fillStar(int xc, int yc, int radius, int sides, int rotation, ui
         int nodeCount = activeCount;
 
         for (int i = 0; i < nodeCount; i++)
-            nodes[i] = (int16_t)(active[i].x >> 16);
+            nodes[i] = (int)(active[i].x >> 16);
 
         // ----------------------------------------------------
         // Сортируем X
         // ----------------------------------------------------
 
         for (int i = 1; i < nodeCount; i++){
-            int16_t value = nodes[i];
+            int value = nodes[i];
             int j = i - 1;
 
             while (j >= 0 && nodes[j] > value){
@@ -3165,8 +3215,6 @@ void VGA_esp32::blur() {
         }
     }
 }
-
-#include <string.h>
 
 // ==========================================
 // SWAR RGB565
@@ -3391,8 +3439,8 @@ void VGA_esp32::blurWind(
 
     int x0 = x;
     int y0 = y;
-    int x1 = x + w;
-    int y1 = y + h;
+    int x1 = (int)std::min<int64_t>(width, (int64_t)x + w);
+    int y1 = (int)std::min<int64_t>(height, (int64_t)y + h);
 
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
@@ -3400,6 +3448,7 @@ void VGA_esp32::blurWind(
     if (x1 > width)  x1 = width;
     if (y1 > height) y1 = height;
 
+    if (x1 <= x0 || y1 <= y0) return;
     w = x1 - x0;
     h = y1 - y0;
 
