@@ -2,235 +2,511 @@
 
 ![VGA Racer running on ESP32-S3](vga-racer-demo.jpg)
 
-*VGA Racer demo — ESP32-S3, RGB332 live palette, sprites and pseudo-3D scenery; ~58 FPS in the pictured run.*
+*VGA Racer — an earlier demonstration of sprites, a live palette and pseudo-3D scenery on ESP32-S3. The pictured run reached approximately 58 FPS; this is not a general performance guarantee.*
 
-**VGA graphics library for ESP32-S3 (Arduino IDE)** — RGB565 / 8-bit graphics, PSRAM framebuffers, indexed color palettes, sprites, text, effects, and VGA output using the ESP-IDF RGB LCD peripheral.
+**VGA graphics engine for ESP32-S3 and Arduino IDE.**
 
-**Автор / Author:** Pavel SunStar  
-**Лицензия / License:** [MIT](LICENSE)  
-**Статус / Status:** Active experimental project. The examples in this repository have been tested by the author on real ESP32-S3 hardware; portability to other boards and Arduino-ESP32 versions is not guaranteed.
+A hardware VGA driver with SRAM-first framebuffers, PSRAM support, 8/16-bit graphics, live palettes, optimized drawing primitives, bitmap fonts, affine sprites, animated tile maps, vector/matrix mathematics and two software 3D renderers.
 
-> **Русский:** Библиотека для вывода VGA-графики с ESP32-S3 через `esp_lcd_rgb_panel`. Поддерживаются 8/16-битные буферы в PSRAM, палитра RGB332→RGB565, масштабирование, примитивы, шрифты и спрайты. Ниже приведены подключение, примеры и описание актуального API.
+- **Author / Автор:** Pavel SunStar
+- **License / Лицензия:** [MIT](LICENSE)
+- **Status / Статус:** Active development; tested by the author on real ESP32-S3 hardware. No automated hardware CI is configured.
+
+> **Русский:** Библиотека для вывода VGA через RGB LCD-периферию ESP32-S3. Работает с SRAM и PSRAM, поддерживает двухмерную графику, шрифты с эффектами, анимированные тайлы и текстурированную 3D-графику. Растеризация выполняется в вызывающей задаче; второй вычислительный поток для 3D не требуется.
 
 ## Features / Возможности
 
-- ESP32-S3 VGA output via `esp_lcd_rgb_panel` and custom bounce-buffer callbacks.
-- **RGB565 (16-bit)** and **8-bit** framebuffer modes.
-- Optional **8-bit indexed palette**, with live `setPalCol()` updates and RGB565 output conversion.
-- One or two framebuffers in external PSRAM; `swap()` synchronizes double-buffered drawing.
-- Logical 640×480, 320×240 (2× output scaling), and 160×120 (4× scaling) currently implemented.
-- Drawing: pixels, lines, rectangles, circles, ellipses, triangles, arcs, polygons, stars, flood fill, and blur.
-- Text: built-in font, cursor printing, scaling, formatted strings, and affine text.
-- `Sprite` class for image drawing, masking, and transformed sprite rendering.
-- Background graphics, screen buffer access with `Buf()`, frame counter and FPS-related helpers.
+| Module | Functions / Возможности |
+| --- | --- |
+| [VGA_esp32](src/VGA_esp32.h) | VGA via `esp_lcd_rgb_panel`, DMA/bounce callbacks, single/double buffering, 35 selectable logical modes |
+| [GFX](src/include/GFX.cpp) | Optimized pixels, lines, shapes, filled primitives, flood fill, blur and wind effects |
+| [Palette](src/include/VGA_Palette.cpp) | 256 live RGB565 palette entries, gradients, rotation, save/restore, fades |
+| [Font engine](src/include/VGA_Font.cpp) | 10 bitmap fonts, custom fonts, cursor text, affine transformations and text effects |
+| [Sprite](src/Sprite.h) | Images, color-keyed sprites, affine rotation/scaling/shear, mirrored sprites, mask classification |
+| [TileMap](src/TileMap.h) | 16×16 tiles, camera movement, fixed-point scrolling, wrapping and up to 64 animated tile IDs |
+| [Matrix / Vector](src/Matrix.h) | 2D affine mathematics, vec2/vec3/vec4, 3×3 and 4×4 matrices |
+| [Renderer3D](src/Renderer3D.h) | Flat-colored meshes, wireframe, face normals, clipping, depth sorting and profiling |
+| [ZBuffer3D](src/ZBuffer3D.h) | 16/32-bit inverse-depth buffer, SRAM bands, perspective/affine textures, transparent billboards, horizontal planes |
 
 ## Hardware / Оборудование
 
-- ESP32-S3 board **with PSRAM** (the project has been developed on N16R8-class hardware).
-- VGA monitor.
-- **Proper analog VGA RGB circuit**, e.g. an appropriately designed resistor DAC for the monitor's 75 Ω inputs, plus sync and GND connections.
-- Arduino IDE with Espressif's **esp32** board package.
+- ESP32-S3 development board; PSRAM is recommended, especially for sprites, fonts, meshes and large framebuffers.
+- VGA monitor compatible with the selected timing.
+- A suitable analog VGA RGB resistor DAC and sync/GND wiring.
+- Arduino IDE with Espressif's ESP32 board package. Select your actual board and enable its PSRAM configuration.
 
-> **Important:** ESP32-S3 GPIO signals are digital 3.3 V signals. **Do not connect the RGB GPIO lines directly to the VGA analog inputs.** Use a correctly designed resistor network / DAC, check your wiring and common ground. The following table is the **firmware GPIO assignment**, not a complete VGA connector wiring schematic.
+The RGB GPIO outputs are digital signals, **not analog VGA color outputs**. Use an appropriately designed resistor network for the monitor's 75 Ω inputs. The following table is the firmware pin assignment, not a complete schematic.
 
-### Default VGA pinout / Распиновка
+### Default pinout / Распиновка
 
-The defaults are defined as `defPins_S3` in [`src/structures.h`](src/structures.h).
+Defined by `defPins_S3` in [structures.h](src/structures.h).
 
-| Signal | ESP32-S3 GPIO |
+| Signal | ESP32-S3 GPIO (in bit order) |
 | --- | --- |
-| R0, R1, R2, R3, R4 | 15, 7, 6, 5, 4 |
-| G0, G1, G2, G3, G4, G5 | 14, 13, 12, 11, 10, 9 |
-| B0, B1, B2, B3, B4 | 3, 8, 18, 17, 16 |
+| R0–R4 | 15, 7, 6, 5, 4 |
+| G0–G5 | 14, 13, 12, 11, 10, 9 |
+| B0–B4 | 3, 8, 18, 17, 16 |
 | HSYNC | 1 |
 | VSYNC | 2 |
 
-The current implementation uses these defaults internally. It does **not** expose the former `setPins()` interface from older versions of this project.
+There is no public `setPins()` method in the current class. Check board-specific pin availability before changing the defaults.
 
 ## Installation / Установка
 
-1. Install the Arduino IDE and the Espressif **esp32** board package.
-2. Select the correct ESP32-S3 board and **enable PSRAM** in the board configuration.
-3. Download the repository using **Code → Download ZIP** or clone it:
+1. Install Arduino IDE and the ESP32 board package.
+2. Select your ESP32-S3 board and enable PSRAM when available.
+3. Download this repository via **Code → Download ZIP**, or clone:
    ```bash
    git clone https://github.com/PavelSunStar/VGA_esp32s3.git
    ```
-4. Install the library as a ZIP or place it in your Arduino libraries folder as `VGA_esp32s3`.
-5. Open one of the sketches from the [`examples/`](examples) directory and compile it.
+4. Install the ZIP via **Sketch → Include Library → Add .ZIP Library**, or copy the repository to your Arduino libraries directory.
+5. Open a sketch from [examples/](examples).
 
-The current public header is **`VGA_esp32.h`**, and the class is **`VGA_esp32`**.
-
-**Compatibility note:** `library.properties` currently lists `includes=VGA_ESP32S3.h`, an older name. Until its metadata is corrected, use **`#include <VGA_esp32.h>`** explicitly (as the current examples do). This documentation update does not modify the metadata or library code.
-
-Arduino-ESP32 version and build configuration have not yet been pinned in CI. Preserve your known-good setup when upgrading toolchains.
+Public header: **`VGA_esp32.h`**. Class: **`VGA_esp32`**. Keep the known-good Arduino-ESP32 version and board settings when updating your toolchain.
 
 ## Quick start / Быстрый старт
 
-A simple **640×480 RGB565** test. The library already provides `testRGB()`:
+The following example uses a 320×240 indexed framebuffer and double buffering with live palette entries.
 
 ```cpp
-#include <Arduino.h>
 #include <VGA_esp32.h>
 
 VGA_esp32 vga;
 
 void setup() {
     Serial.begin(115200);
-
-    if (!vga.init(Mode640x480, BPP_16, false, false)) {
-        Serial.println("VGA INIT ERROR!");
-        return;
+    if (!vga.init(Mode320x240, ColorDepth::BPP_8, true, true)) {
+        Serial.println("VGA init failed");
+        while (true) delay(1000);
     }
-
-    vga.testRGB();
+    vga.loadFont(Font::Arcade8x8);
+    vga.setPalette(0, 0, 0, 0);
+    vga.setPalette(1, 0, 220, 255);
+    vga.setPalette(2, 255, 80, 150);
+    vga.setPalette(3, 255, 255, 255);
 }
 
 void loop() {
-    // Static RGB565 test image
+    int x = 160 + (int)(80 * sinf(millis() * 0.002f));
+    vga.cls(0);
+    vga.fillCircle(x, 120, 25, 2);
+    vga.rect(4, 4, 315, 235, 1);
+    vga.putPrintf(12, 12, 3, "FPS %.1f", vga.FPS());
+    vga.swap();
 }
 ```
 
-### Initialization
+For direct RGB565 output, use `vga.init(Mode320x240, ColorDepth::BPP_16, false, true)` and pass RGB565 colors to drawing functions. To display the built-in RGB test, call `vga.testRGB()` in direct-color mode, then `vga.swap()` if double buffered.
+
+## Video modes / Видеорежимы
 
 ```cpp
-bool init(ScreenMode mode, ColorDepth depth, bool usePal, bool doubleBuffer);
+bool init(ScreenMode m = Mode640x480,
+          ColorDepth cd = ColorDepth::BPP_8,
+          bool usePal = false, bool dBuff = false);
 ```
 
-| Argument | Description |
-| --- | --- |
-| `mode` | Logical drawing resolution, e.g. `Mode320x240` |
-| `depth` | `BPP_8` or `BPP_16` |
-| `usePal` | Indexed 8-bit framebuffer with RGB565 palette conversion |
-| `doubleBuffer` | `true` to render into a second buffer and call `swap()`; `false` for one buffer |
+The mode table is implemented in [VGA_Init.cpp](src/include/VGA_Init.cpp). Mode frequency labels describe the configured timing, not a measured rendering FPS.
 
-**Currently implemented modes** (confirmed by `VGA_esp32::setMode()`):
+| Output timing | 1× logical mode | 2× logical mode | 4× logical mode |
+| --- | --- | --- | --- |
+| 640×480 / 60 Hz | `Mode640x480` | `Mode320x240` | `Mode160x120` |
+| 800×600 / 60 Hz | `Mode800x600` | `Mode400x300` | `Mode200x150` |
+| 512×384 / 60 Hz | `Mode512x384_60Hz` | `Mode256x192_60Hz` | `Mode128x96_60Hz` |
+| 512×384 / 77 Hz | `Mode512x384_77Hz` | `Mode256x192_77Hz` | `Mode128x96_77Hz` |
+| 640×400 / 60 Hz | `Mode640x400_60Hz` | `Mode320x200_60Hz` | `Mode160x100_60Hz` |
+| 640×400 / 70 Hz | `Mode640x400_70Hz` | `Mode320x200_70Hz` | `Mode160x100_70Hz` |
+| 720×400 / 60 Hz | `Mode720x400_60Hz` | `Mode360x200_60Hz` | `Mode180x100_60Hz` |
+| 720×400 / 72 Hz | `Mode720x400_72Hz` | `Mode360x200_72Hz` | `Mode180x100_72Hz` |
+| 640×350 / 70 Hz | `Mode640x350_70Hz` | `Mode320x175_70Hz` | Not supported |
+| 768×576 / 51 Hz | `Mode768x576_51Hz` | `Mode384x288_51Hz` | `Mode192x144_51Hz` |
+| 1024×768 / 60 Hz | `Mode1024x768_60Hz` | `Mode512x384_XGA_60Hz` | `Mode256x192_XGA_60Hz` |
+| 768×576 / 60 Hz | `Mode768x576_60Hz` | `Mode384x288_60Hz` | `Mode192x144_60Hz` |
 
-| Logical framebuffer | VGA output timing | Scaling |
+`Mode160x87_70Hz` exists in the enum but is explicitly rejected because 350 is not divisible by four. Not all timings have been individually verified on every monitor.
+
+### Color depth / Цветовые режимы
+
+| Configuration | Framebuffer bytes/pixel | Drawing color |
 | --- | --- | --- |
-| 640×480 | 640×480 | 1× |
-| 320×240 | 640×480 | 2× |
-| 160×120 | 640×480 | 4× |
+| `BPP_8, false` | 1 | RGB332 (RRRGGGBB) |
+| `BPP_8, true` | 1 | Palette index 0–255; output RGB565 |
+| `BPP_16, false` | 2 | RGB565 (RRRRRGGGGGGBBBBB) |
 
-Other resolution names appear in the `ScreenMode` enum, but are **not yet handled** by `setMode()` and should not be considered supported.
+Enabling `usePal` selects 8-bit storage regardless of the requested depth.
 
-### Single vs double buffering
+### Memory and double buffering / Память и буферы
 
-```cpp
-// One framebuffer — useful for static screens and some feedback effects
-vga.init(Mode320x240, BPP_16, false, false);
+The driver prefers SRAM for the complete framebuffer configuration, preserving a **96 KiB SRAM reserve** during allocation. If that configuration cannot fit, it retries with framebuffers in PSRAM, with SRAM preferred for auxiliary memory. The palette stays in SRAM. The Serial output reports where each allocation resides.
 
-// Two framebuffers — for full-screen animation
-vga.init(Mode320x240, BPP_16, false, true);
-// ... draw a completed frame ...
-vga.swap();
-```
+| Logical resolution | Single 8-bit | Double 8-bit | Single RGB565 | Double RGB565 |
+| --- | ---: | ---: | ---: | ---: |
+| 160×120 | 19,200 B | 38,400 B | 38,400 B | 76,800 B |
+| 320×240 | 76,800 B | 153,600 B | 153,600 B | 307,200 B |
+| 640×480 | 307,200 B | 614,400 B | 614,400 B | 1,228,800 B |
 
-`swap()` is meaningful with double buffering enabled. A full-screen animation normally benefits from two buffers, while a static test image needs only one.
+Additional memory is needed for row tables, DMA, palette, scratch buffers and application resources.
 
-At 320×240 RGB565, one framebuffer requires **153,600 bytes**; two require **307,200 bytes**, excluding additional working buffers. A 640×480 RGB565 framebuffer requires **614,400 bytes**.
+In double-buffer mode, finish rendering before `swap()`; it waits for synchronization. Single-buffer mode is useful for static displays or feedback effects; `swap()` is a no-op in that mode. The shared-buffer destruction path now checks aliases before freeing.
 
-**Known issue requiring future review:** In the current source, single-buffer mode aliases `fb1` and `fb0`, while `destroy()` frees both unconditionally. Reinitialization/destruction in that mode may cause a double-free. This README does not change runtime behavior; avoid repeatedly reinitializing until that path is fixed and tested.
+`Buf()` returns the **current drawing framebuffer**, not a permanent pointer. Reacquire it after each swap; use `Width()`, `Height()` and `BPP()` to interpret the contiguous row-major data.
 
-## Drawing API / Графические функции
+## Public API / Справочник команд
 
-The drawing methods are implemented directly on `VGA_esp32` — **no separate `VGA_GFX` object is needed**.
+The following is a reference to the current headers and implementation. Drawing methods use **logical screen coordinates**, with X rightward and Y downward.
 
-```cpp
-vga.cls(0x0000);                    // Clear: black
-vga.putPixel(10, 10, 0xFFFF);      // White pixel
-vga.line(10, 20, 150, 80, 0x07E0);
-vga.fillRect(20, 20, 100, 60, 0xF800);
-vga.circle(160, 120, 40, 0x001F);
-vga.setTextSize(2);
-vga.putString(12, 12, "ESP32-S3 VGA", 0xFFFF);
-```
+### Screen, timing and diagnostics
 
-Selected public methods:
-
-| Area | Methods |
+| Methods | Purpose |
 | --- | --- |
-| Screen | `Width()`, `Height()`, `CX()`, `CY()`, `Buf()`, `BPP()` |
-| Buffers | `init()`, `swap()` |
-| Pixels and lines | `getPixel()`, `putPixel()`, `hLine()`, `vLine()`, `line()` |
-| Shapes | `rect()`, `fillRect()`, `circle()`, `fillCircle()`, `ellipse()`, `triangle()`, `polygon()`, `star()` |
-| Text | `putString()`, `putPrintf()`, `setCursor()`, `setTextColor()`, `setTextSize()`, `print()` |
-| Effects | `blur()`, `floodFill()`, affine text functions |
-| Palette | `setPalCol(index, r, g, b)` |
-| Background | `initBG()`, `loadBG()`, `drawBG()` |
-| Diagnostics | `Frame()`, `FPS()`, `ISRCore()`, `testRGB()` |
+| `Width(), Height(), MaxX(), MaxY(), CX(), CY()` | Dimensions, inclusive limits and screen center |
+| `BPP(), MaxCol(), Buf()` | Drawing depth, number of colors, drawing framebuffer |
+| `init(...), swap()` | Initialization and presentation |
+| `Frame()` | VGA VSYNC frame counter |
+| `FPS()` | Rate of calls to FPS(), not automatically the VGA refresh rate; call once per completed application frame |
+| `Triger(timer)` | Toggle using bit `timer` of VGA frame counter |
+| `Triger(on, off)` | Periodic on/off signal, durations in VGA frames |
+| `Animation(frames, timer)` | Animation index using frame counter divided by 2^timer |
+| `ISRCore(), printPerformance()` | Last bounce-callback core and measured VGA callback cycles/time |
+| `getMemoryType(ptr), allocateMemory(size, psram, fallback)` | Memory location and aligned zeroed allocation |
+| `testRGB()` | Built-in direct-color test pattern |
 
-The current code also exposes `Sprite` in [`src/Sprite.h`](src/Sprite.h). See [`src/VGA_esp32.h`](src/VGA_esp32.h) for the full API.
+`allocateMemory(size, true, ...)` requests PSRAM; only an SRAM-first request with fallback enabled retries in PSRAM. Free application-owned allocations when finished.
 
-### Palette mode
+### Drawing primitives / Примитивы
 
-In indexed palette mode, a pixel is an 8-bit **palette index**, and the driver converts it to RGB565 during VGA output. A palette entry can be changed with:
+| Signature (color is the last argument) | Description |
+| --- | --- |
+| `cls(col = 0)` | Clear the complete drawing buffer |
+| `putPixel(x,y,col), getPixel(x,y)` | Write/read pixel |
+| `hLine(x0,y,x1,col), vLine(x,y0,y1,col)` | Inclusive endpoints |
+| `hLineLen(x,y,len,col), vLineLen(x,y,len,col)` | Length-based lines |
+| `line(x0,y0,x1,y1,col), thickLine(x0,y0,x1,y1,width,col)` | Thin/thick lines |
+| `rect(x0,y0,x1,y1,col), fillRect(x0,y0,x1,y1,col)` | Rectangle defined by two inclusive corner coordinates, **not width and height** |
+| `roundRect(x0,y0,x1,y1,r,col), fillRoundRect(...)` | Rounded outline/filled rectangle |
+| `triangle(x0,y0,x1,y1,x2,y2,col), fillTriangle(...)` | Triangle outline/fill |
+| `circle(xc,yc,r,col), fillCircle(...)` | Circle |
+| `ellipse(xc,yc,rx,ry,col), fillEllipse(...)` | Ellipse |
+| `arc(xc,yc,r,startAngle,endAngle,col)` | Clockwise arc, degrees, zero = right |
+| `pie(xc,yc,r,startAngle,endAngle,col), fillPie(...)` | Sector outline/fill; equal normalized angles mean a full circle |
+| `polygon(xc,yc,r,sides,angle,col), fillPolygon(...)` | Regular polygon |
+| `star(x,y,radius,sides,rotation,col), fillStar(...)` | Star; filled version supports up to 64 points |
+| `floodFill(x,y,col)` | Fill connected same-color region |
+| `blur()` | In-place directional blur of full framebuffer |
+| `blurWind(x,y,w,h,windX,windY=1,decay=8,turbulence=0)` | Weighted feedback blur in a rectangular region |
+
+Most shapes clip to the screen. `blur()` and `blurWind()` operate on RGB332/RGB565 values, so arbitrary indexed palettes are not treated as actual RGB colors by these effects. The graphics code retains specialized 8/16-bit spans and aligned 32-bit writes. Very large geometric coordinates may be limited to avoid overflowing fixed-point arithmetic.
+
+### Live palette / Живая палитра
 
 ```cpp
-vga.setPalCol(1, 255, 0, 0);  // Index 1 -> red
+vga.setPalette(16, 255, 0, 100);  // RGB888 -> RGB565
+vga.setPalette(17, 0x07E0);      // Direct RGB565
+vga.paletteGradient(32, 63, 0x001F, 0xFFFF);
+vga.paletteSave();
+vga.paletteRotate(32, 63, 1);   // positive: move toward higher indices
+vga.paletteFade(128, 16, 63);   // from saved colors, not cumulative
+vga.paletteReset();
 ```
 
-This makes it possible to change visible colors without rewriting all the pixel indices.
+| Method | Description |
+| --- | --- |
+| `setPalette(index,r,g,b)`, `setPalette(index,color)` | Set RGB888 or RGB565 color |
+| `getPalette(index)` | Read RGB565 |
+| `paletteLoad(first,count,data)` | Load RGB565 array, clipped to 256 entries |
+| `paletteRotate(first,last,step=1)` | Rotate inclusive index range |
+| `paletteGradient(first,last,color1,color2)` | Generate RGB565 gradient |
+| `paletteSave(), paletteReset()` | Save/restore all 256 entries |
+| `paletteFade(brightness,first=0,last=255)` | 0 = black, 255 = saved brightness; call paletteSave first |
 
-### FPS
+Palette methods require `usePal=true`. Live changes affect existing pixels because the drawing buffer stores indices. For older sketches, rename **`setPalCol()` to `setPalette()`**.
 
-`Frame()` is a VGA frame counter, and `FPS()` is a library FPS helper. For **3D rendering throughput**, measure completed iterations of your drawing loop separately, as demonstrated in `Doughnut_3d`. The VGA refresh rate and the application's drawing FPS are not necessarily the same.
+### Fonts and text / Шрифты и текст
+
+Explicitly load a font before drawing text.
+
+| Enum value | Size |
+| --- | --- |
+| `Font::Default8x8` | 8×8 |
+| `Font::Arcade8x8` | 8×8 |
+| `Font::Arcade8x10` | 8×10 |
+| `Font::Digital8x16` | 8×16 |
+| `Font::LCDItalic8x16` | 8×16 |
+| `Font::VFD8x16` | 8×16 |
+| `Font::LCDItalic12x16` | 12×16 |
+| `Font::Digital16x24` | 16×24 |
+| `Font::LCDItalic16x24` | 16×24 |
+| `Font::VFD16x24` | 16×24 |
+
+`loadFont(Font font)` selects a built-in font. `loadFont(const uint8_t* data)` copies a custom bitmap font with two initial bytes (width, height) followed by 256 glyphs; each glyph contains `height * ((width + 7) / 8)` row bytes. Supply a complete valid buffer; text uses byte-based glyph indices, not a UTF-8/Unicode decoder.
+
+| Methods | Purpose |
+| --- | --- |
+| `putChar(x,y,ch,col), putString(x,y,str,col)` | Direct text |
+| `putInt(), putUInt(), putLong(), putULong()` | Numeric text (x,y,value,col) |
+| `putPrintf(x,y,col,format,...)` | Formatted text |
+| `setCursor(x,y), setTextColor(col), setTextSize(size)` | Cursor text configuration |
+| `print(), println(), printf()` | Cursor-based printing |
+| `textWidth(str), textHeight(str)` | Logical text dimensions, excluding effect margins |
+| `setTextSpacing(pixels)` | Character spacing |
+| `setTextShadow(dx,dy,col)` | Offset shadow |
+| `setTextOutline(radius,col)` | Outline, max radius 4 |
+| `setTextDepth(depth,col)` | Extruded depth, max 16 |
+| `setTextGradient(top,bottom)` | Gradient |
+| `setTextBold(pixels=1), setTextItalic(pixels=4)` | Bold and slant |
+| `setTextGlow(radius,col)` | Glow, max radius 4 |
+| `setTextBlink(timer)` | Blink from frame counter |
+| `setTextAlign(align)` | 0 left, 1 center, 2 right (direct string drawing) |
+| `resetTextEffects()` | Restore effect defaults |
+| `putAffineChar(), putAffineString()` | Rotation and independent scaling |
+| `putAffineInt(), putAffineUInt(), putAffineLong(), putAffineULong(), putAffinePrintf()` | Transformed numbers/formatted text |
+
+Affine text angles are in degrees; zoom X/Y are percentages (100 = original size). Use `putString()` / `putPrintf()` for the full direct text effects pipeline. Cursor and affine text have different rendering paths; do not assume every effect applies to every text method.
+
+```cpp
+vga.loadFont(Font::Arcade8x10);
+vga.setTextSize(2);
+vga.setTextShadow(2, 2, 0);
+vga.setTextOutline(1, 1);
+vga.putString(12, 20, "GAME OVER", 3);
+vga.resetTextEffects();
+vga.setTextSize(1);
+vga.putAffineString(160, 120, "VGA", 3, 25.0f, 150, 150);
+```
+
+## Sprite engine / Спрайты
+
+Include `<Sprite.h>` and construct a sprite collection with the active VGA instance. Images are allocated in PSRAM by the current loader.
+
+```cpp
+Sprite sprites(vga);
+// assetData: a valid packed sprite collection generated for this library
+// sprites.loadSprites(assetData);       // all images
+// sprites.loadSprites(assetData, {0, 3, 5});  // only chosen images
+```
+
+| Methods | Purpose |
+| --- | --- |
+| `create(width,height,images=1)` | Allocate image collection in current screen format |
+| `getImage(x,y,index=0)` | Capture framebuffer region into existing image |
+| `loadSprites(data,indices={})` | Load all or selected packed images |
+| `Count(), Format(), Width(index), Height(index)` | Collection/image metadata |
+| `putImage(x,y,index)` | Opaque image, top-left position |
+| `putSprite(x,y,maskColor,index)` | Color-keyed image |
+| `prepareMask(maskColor), invalidateMask(), getType(index)` | Classify empty, opaque and masked images; invalidate after changing image pixels when necessary |
+| `putAffineSprite(...)` | Matrix or angle/scale/shear overloads; custom pivot supported |
+| `putRotateSprite(), putZoomSprite(), putRotateZoomSprite()` | Transformation shortcuts |
+| `putMirrorXSprite(), putMirrorYSprite(), putMirrorXYSprite()` | Mirroring |
+| `putShearSprite()` | Shearing with optional independent scaling |
+
+```cpp
+// After successful load/create:
+sprites.prepareMask(0);
+sprites.putSprite(10, 20, 0, 0);                   // top-left
+sprites.putRotateZoomSprite(160, 120, 45, 150, 0, 0); // center, degrees, percent
+```
+
+Angles use degrees, zoom/shear use percentages; negative zoom mirrors. Mask color is the stored pixel value (index in palette mode). Image indices after selective loading refer to the new collection order.
+
+Packed sprite format: byte 0 = 8 or 16 bits; byte 1 = number of images minus 1; then one little-endian uint32 offset per image relative to the pixel-data section. Each image starts with little-endian uint16 width and height, then row-major pixels (8-bit RGB332/indices or little-endian RGB565). See [Sprite.cpp](src/Sprite.cpp) and the [StressTest asset](examples/Sprites/StressTest/small_padlle.h). Supply trusted complete asset buffers; the loader has no input-length parameter.
+
+## TileMap / Тайловый движок
+
+Include `<TileMap.h>`. Uses 16×16 images in a `Sprite` collection and a caller-owned row-major `uint8_t` map. Up to 256 tile image IDs and 64 animation definitions. Separate instances with different scroll rates can produce parallax.
+
+```cpp
+// Requires initialized VGA and a loaded Sprite containing 16×16 tiles.
+static uint8_t mapData[32 * 16] = {};
+TileMap map(vga, sprites);
+
+// Initialization:
+// map.begin(mapData, 32, 16);
+// map.setWrap(true, true);
+// map.setScroll(0.75f, 0.0f);    // pixels per VGA frame
+// map.addAnimation(0, 4, 3);    // tile IDs 0..3, if available
+
+// Each rendering frame:
+// map.update();
+// map.draw(0, 0, false, 0);
+```
+
+| Methods | Purpose |
+| --- | --- |
+| `begin(map,w,h)` | Map dimensions in tiles |
+| `setWrap(x,y)` | Repeat horizontally/vertically |
+| `setCamera(x,y)` | Integer camera coordinates in pixels |
+| `setPosition(x,y)` | Fractional pixel camera coordinates |
+| `setScroll(vx,vy)` | Pixels per VGA frame |
+| `setPositionFixed(x,y), setScrollFixed(vx,vy)` | Signed 16.16 fixed-point arguments |
+| `getPositionX(), getPositionY()` | Current position as signed 64-bit 16.16 value |
+| `update()` | Advance camera by elapsed VGA frames |
+| `draw(x=0,y=0,transparent=false,maskColor=0)` | Additional camera offsets; draw current tiles |
+| `setTile(x,y,id), getTile(x,y)` | Modify/read tile; invalid read returns -1 |
+| `addAnimation(id,frames,timer)` | Consecutive tile images from id; timer is frame-counter shift |
+| `updateAnimations(), clearAnimations()` | Refresh/reset animated tile definitions |
+
+The map and sprite collection must remain alive while in use. `draw()` updates tile animations but call `update()` to advance scrolling. With wrapping disabled, the camera is clamped to world bounds.
+
+## Mathematics / Математика
+
+[Vector.h](src/Vector.h): `vec2`, `vec3`, `vec4` arithmetic, dot product, normalization, distance and vector helpers; vec3 also supports cross product.
+
+[Matrix.h](src/Matrix.h) and [Matrix.cpp](src/Matrix.cpp):
+
+- `Affine2D`, `Affine2DInv` (16.16 inverse), `RectBounds`; `Matrix::identity/translation/scale/rotate/shear/multiply/invert/forward/bounds/make`.
+- `Mat3` / `Matrix3D`: rotation, scaling, multiplication, inversion, transpose, determinant and single/batch vector transforms.
+- `Mat4` / `Matrix4D`: translation, scaling, rotation, multiplication, transpose, determinant, inverse, perspective, orthographic, lookAt, transform and project.
+
+Math rotations use **radians**; `angle(degrees)` converts degrees to radians. The matrix-based Mat4 camera uses -Z forward and NDC depth [-1,1]; the two software renderers below use +Z forward. Do not mix the conventions without converting them.
+
+## 3D rendering / Трёхмерная графика
+
+Two independent rendering modules are available. Neither creates a second rendering task.
+
+| | Renderer3D | ZBuffer3D |
+| --- | --- | --- |
+| Surfaces | Flat-color triangles, wireframe | Flat triangles, textured polygons, billboards |
+| Visibility | Painter-style depth sorting | Per-pixel inverse-depth comparison |
+| Transparency | No textured cutouts | Optional palette-index color key |
+| Color mode | VGA drawing colors | 8-bit framebuffer only |
+| Memory | Fixed-size member arrays | Dynamic budgets, SRAM band buffer |
+| Best use | Low-poly models, wireframe, diagnostics | Intersecting surfaces, texture-mapped worlds |
+
+### Renderer3D
+
+`#include <Renderer3D.h>`
+
+- `Face {a,b,c,color}`: three vertex indices and a VGA color.
+- `Mesh(vertices,faces,vertexCount,faceCount,normals=nullptr)`: non-owning mesh.
+- `prepareNormals(mesh,out)`: precompute one normal per face.
+- `setCamera(worldToCamera,eye,focal=150,nearZ=0.25f)`.
+- `setSortMode(Renderer3D::SortMode::STANDARD/BUCKET/BUCKET_EXACT)`.
+- `beginFrame(wire=false)`, `submit(mesh,rotation,position,scale=1)`, `flush()`.
+- `stats`: vertices, triangles, culled, dropped, clipped, geometry/sort/raster times; `setProfiling()` and `profile` for detailed timings.
+
+The object contains storage for up to 4096 transformed vertices and 8192 queued triangles, so it is large. Avoid allocating it on the small Arduino task stack or as an oversized global in internal DRAM. When appropriate, allocate the object dynamically in PSRAM using `heap_caps_malloc(sizeof(Renderer3D), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)` and construct it using placement new after checking allocation. Keep all input arrays valid during submission. Sorting cannot resolve arbitrary interpenetrating surfaces; use ZBuffer3D for those.
+
+### ZBuffer3D (textured 3D)
+
+`#include <ZBuffer3D.h>`
+
+The following standalone sketch draws a textured triangle with true per-pixel depth testing.
+
+```cpp
+#include <VGA_esp32.h>
+#include <ZBuffer3D.h>
+
+VGA_esp32 vga;
+ZBuffer3D z3d(vga);
+static const uint8_t tex[] = {40, 50, 50, 40};
+
+void setup() {
+    Serial.begin(115200);
+    if (!vga.init(Mode320x240, ColorDepth::BPP_8, true, true)) {
+        while (true) delay(1000);
+    }
+    vga.setPalette(40, 255, 60, 120);
+    vga.setPalette(50, 160, 25, 70);
+    ZBuffer3D::Config cfg;
+    cfg.maxTriangles = 600;
+    cfg.maxVertices = 1800;
+    cfg.bandHeight = 16;
+    cfg.depth = ZBuffer3D::Depth::Z32;
+    if (!z3d.begin(cfg)) while (true) delay(1000);
+    z3d.setTexture(0, {tex, 2, 2});
+}
+void loop() {
+    z3d.setCamera(0, 0, 0, 0, 0, 160);
+    z3d.beginFrame(true, 0);
+    z3d.triangle({-1,-1,4,0,1}, {1,-1,4,1,1}, {0,1,3,0.5f,0}, 0);
+    z3d.flush();
+    vga.swap();
+}
+```
+
+| Method | Purpose |
+| --- | --- |
+| `begin(), begin(config), end(), ready()` | Manage work buffers |
+| `setCamera(x,y,z,yaw,pitch,focal,nearZ=.25,farZ=100)` | +Z forward, Y up, radians, focal length in pixels |
+| `setViewport(x0,y0,x1,y1)` | Half-open raster area; optical center stays at full screen center |
+| `setTexture(id,Texture(ptr,w,h,key=-1))` | 32 slots; row-major 8-bit textures, width/height 1–256 |
+| `beginFrame(clearColor=true,color=0)` | Reset frame geometry and optionally clear viewport |
+| `triangle(a,b,c,texture,mapping,cull)` | World-space textured triangles |
+| `triangleView(...)` | Camera-space vertices |
+| `quad(a,b,c,d,texture,mapping,cull)` | Convex planar quad, ordered boundary vertices |
+| `solidTriangle(a,b,c,color,cull)` | Flat-color triangle |
+| `billboard(x,y,z,width,height,rotation,texture)` | Camera-facing sprite with rotation in radians |
+| `horizontalPlane(y,x0,z0,x1,z1,texture,repeatsX=1,repeatsZ=1)` | Perspective-correct horizontal floor or ceiling, repeating UV |
+| `setDepthView(enabled)` | Depth visualization; supply grayscale palette for grayscale output |
+| `flush()` | Rasterize; does not swap |
+| `stats()` | Frame counters, geometry/raster microseconds, depth bytes and fragment statistics |
+
+Vertex layout: `{x,y,z,u,v}`, normalized UV 0–1. `Mapping::Perspective` is default; `Mapping::Affine` is faster but can distort large tilted polygons. `Cull::None` is default; Back/Front select screen winding. `Texture::transparent=-1` is opaque; 0–255 is a color key that writes neither color nor depth.
+
+Call camera, viewport and texture configuration **between frames**. Textures are caller-owned, must remain valid through flush, and may live in PSRAM. Draw HUD/2D overlays after flush and call VGA swap last. If a submission or flush fails due to geometry limits, consult `stats().dropped` and adjust capacity. Six-plane clipping and the band cache reduce unnecessary raster work.
+
+#### Z-buffer memory
+
+Default config: Z32, 16-row band, 600 clipped triangles, 1280 projected vertices, 64 cache slots and 24 planes. The depth buffer stores **fixed-point inverse depth**, not linear distance.
+
+| 320×240 | Z32 | Z16 |
+| --- | ---: | ---: |
+| Full screen | 307,200 B | 153,600 B |
+| 16-row band | 20,480 B | 10,240 B |
+
+Depth bands live in SRAM and can shrink if allocation fails; other geometry storage prefers SRAM with PSRAM fallback. The table excludes geometry, cache and framebuffer. Texture mapping throughput depends on visible fragments, overdraw and swap synchronization; no fixed 60 FPS guarantee.
 
 ## Examples / Примеры
 
+Only examples present in this repository are linked below.
+
 | Example | Description |
 | --- | --- |
-| [Mode_RGB_Test](examples/Mode_RGB_Test/Mode_RGB_Test.ino) | RGB565 color testing via built-in `testRGB()` |
-| [Circles](examples/Circles/Circles.ino) | Moving colored circles with `blur()` feedback and a single framebuffer |
-| [Doughnut_3d](examples/Doughnut_3d/Doughnut_3d.ino) | Animated 3D torus with Z-buffer, RGB565, performance measurements and two buffers |
-| [Scroll](examples/Scroll/Scroll.ino) | Six scrolling modes using helper functions in the sketch and direct `Buf()` access |
-| [GameDemo](examples/GameDemo/GameDemo.ino) | VGA Racer demo: RGB332 graphics, car/palm sprites, scenery and live palette effects |
+| [Mode_RGB_Test](examples/Mode_RGB_Test/Mode_RGB_Test.ino) | Built-in color pattern |
+| [Circles](examples/Circles/Circles.ino) | Moving circles and blur feedback |
+| [Doughnut_3d](examples/Doughnut_3d/Doughnut_3d.ino) | RGB565 torus demo with its own Z-buffer |
+| [GraphicsShowcase](examples/GraphicsShowcase/GraphicsShowcase.ino) | Graphics primitives, fonts, indexed palette effects |
+| [GraphicsShowcase2](examples/GraphicsShowcase2/GraphicsShowcase2.ino) | Animated graphics, text effects and sprite demonstration |
+| [Sprites/StressTest](examples/Sprites/StressTest/StressTest.ino) | 330 moving affine sprites and 180 stars; performance reporting |
 
-**Note:** `Scroll` implements scrolling helpers **inside the example**; they are not public methods of the current `VGA_esp32` class. In `GameDemo`, the asset headers (`car.h`, `palm.h`, `sunset.h`) and `GameTypes.h` are part of the example and should be kept together.
+The ZBuffer3D quick start above demonstrates the library's new standalone renderer. The pictured VGA Racer is historical; its sketch is not currently in the repository.
 
-## Source structure / Структура проекта
+## Source structure / Структура
 
 ```text
-VGA_esp32s3/
-├── README.md
-├── LICENSE
-├── library.properties
-├── examples/
-│   ├── Mode_RGB_Test/
-│   ├── Circles/
-│   ├── Doughnut_3d/
-│   ├── Scroll/
-│   └── GameDemo/
-└── src/
-    ├── VGA_esp32.h
-    ├── VGA_esp32.cpp
-    ├── structures.h
-    ├── Sprite.h
-    ├── Sprite.cpp
-    ├── Matrix.h
-    ├── Matrix.cpp
-    ├── VGA_Math.h
-    ├── colorConverter.h
-    ├── fonts/
-    └── include/
-        ├── VGA_Init.cpp
-        ├── VGA_BG.cpp
-        ├── VGA_Font.cpp
-        ├── VGA_Palette.cpp
-        └── GFX.cpp
+src/
+├── VGA_esp32.h / VGA_esp32.cpp
+├── structures.h / colorConverter.h
+├── Sprite.h / Sprite.cpp
+├── TileMap.h / TileMap.cpp
+├── Vector.h / Matrix.h / Matrix.cpp
+├── Renderer3D.h / Renderer3D.cpp
+├── ZBuffer3D.h / ZBuffer3D.cpp
+├── fonts/                       10 built-in fonts
+└── include/
+    ├── VGA_Init.cpp
+    ├── VGA_Palette.cpp
+    ├── VGA_Font.cpp
+    └── GFX.cpp
+examples/
+├── Mode_RGB_Test/
+├── Circles/
+├── Doughnut_3d/
+├── GraphicsShowcase/
+├── GraphicsShowcase2/
+└── Sprites/StressTest/
 ```
 
-## Development notes / Разработка
+Legacy `setPalCol()`, `setPins()`, `scrollY()`, `initBG()`, `loadBG()` and `drawBG()` are not active public interfaces. Use the actual headers, TileMap scrolling or your own operations on Buf() as appropriate.
 
-This project is evolving. Before adding new features or changing memory handling:
+## Development / Разработка
 
-1. Save a known-good copy of your Arduino sketches and hardware configuration.
-2. Work in a separate Git branch, verify on the actual monitor, then merge.
-3. Keep VGA pin assignments and timing changes separate from graphics changes.
-4. Record the board profile, Arduino-ESP32 core version and PSRAM settings used in tested builds.
-5. Tag tested releases and keep offline backups. GitHub is not a replacement for backups of local work, PCBs, Gerbers and other design sources.
-
-No automated CI/hardware validation is configured in this repository at the time of this README update.
+- Keep a backup of tested source and sketches; work on a separate branch for substantial changes.
+- Record board, Arduino-ESP32 core, PSRAM configuration, resolution and color mode when benchmarking.
+- Report application FPS separately from monitor refresh and include render time, swap time, triangle/fragment count and memory usage when comparing 3D renderers.
+- Test on real hardware after changes to memory allocation, VGA timing or rasterization. Not every mode or API path has been hardware-qualified.
+- The current library version is declared in [library.properties](library.properties).
 
 ## License
 
-Released under the [MIT License](LICENSE).
+MIT — [LICENSE](LICENSE).
