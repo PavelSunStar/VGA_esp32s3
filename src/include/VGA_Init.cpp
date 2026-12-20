@@ -1,5 +1,5 @@
 #include "../VGA_esp32.h"
-#include <esp_LCD_panel_ops.h>
+#include <esp_lcd_panel_ops.h>
 #include "esp_heap_caps.h"
 #include "colorConverter.h"
 
