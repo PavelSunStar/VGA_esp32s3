@@ -16,14 +16,54 @@ class Sprite{
         ~Sprite();
 
         inline uint16_t Count(){ return _images; }
-        inline uint8_t Format(){ return _format; }
+        inline uint8_t Format(){
+            if (IsIndexed() && _vga._s.inited) {
+                if (_vga._s.bpp == ColorDepth::BPP_8) return 8;
+                if (_vga._s.bpp == ColorDepth::BPP_16) return 16;
+            }
+            return _format;
+        }
         int Width(uint8_t index = 0){ return (_created && index < _images) ? _img[index].width : 0; }
         int Height(uint8_t index = 0){ return (_created && index < _images) ? _img[index].height : 0; }
 
         bool create(int width, int height, uint8_t images = 1);
         void getImage(int x, int y, uint8_t index = 0);
-        bool loadSprites(const uint8_t* data, std::initializer_list<uint8_t> indices = {});
+        bool loadSprites(const uint8_t* data, size_t dataSize,
+                         std::initializer_list<uint8_t> indices = {});
 
+        // For arrays, determine the input size at compile time.
+        template <size_t N>
+        bool loadSprites(const uint8_t (&data)[N],
+                         std::initializer_list<uint8_t> indices = {}) {
+            return loadSprites(data, N, indices);
+        }
+
+        // Indexed8 .h from VGA Studio: separate RGB565 palette and transparency index.
+        // Indexed8 .bin (embedded palette) is accepted by loadSprites(data, size).
+        bool loadIndexedSprites(const uint8_t* data, size_t dataSize,
+                                const uint16_t* palette, int16_t transparentIndex = -1,
+                                std::initializer_list<uint8_t> indices = {});
+        template <size_t N>
+        bool loadIndexedSprites(const uint8_t (&data)[N], const uint16_t (&palette)[256],
+                                int16_t transparentIndex = -1,
+                                std::initializer_list<uint8_t> indices = {}) {
+            return loadIndexedSprites(data, N, palette, transparentIndex, indices);
+        }
+
+        bool IsIndexed() const { return _palette != nullptr; }
+        bool IsScreenPaletteMode() const;
+        // Explicitly copy this sprite palette to the GLOBAL VGA palette.
+        // In usePal mode drawing writes raw indices; other on-screen pixels
+        // sharing those indices will also change color when the palette changes.
+        bool applyPaletteToScreen();
+        // Format() remains the framebuffer color depth (8 or 16), not the source tag.
+        int16_t TransparentIndex() const { return IsIndexed() ? _transparentIndex : -1; }
+        bool setPalette(const uint16_t* palette, size_t count = 256);
+        bool setPaletteColor(uint8_t index, uint16_t rgb565);
+        uint16_t getPaletteColor(uint8_t index) const;
+        bool setTransparentIndex(int16_t index); // -1 = opaque, 0..255 = transparent
+        // For indexed sprites, putImage is opaque. putSprite/affine use TransparentIndex;
+        // their legacy maskColor argument is ignored, since transparency compares indices.
         void putImage(int x, int y, uint8_t index);
         void putSprite(int x, int y, uint16_t maskColor, uint8_t index);
         void putAffineSprite(const Affine2D& m, uint16_t maskColor, uint8_t index);
@@ -111,6 +151,19 @@ class Sprite{
         uint8_t     _format = 0;
         uint16_t    _images = 0;
         uint8_t     _shift = 0;
+
+        struct IndexedPalette {
+            uint16_t rgb565[256];
+            uint8_t rgb332[256];
+        };
+        IndexedPalette* _palette = nullptr;
+        int16_t _transparentIndex = -1;
+
+        bool videoModeMatches() const;
+        bool loadIndexedData(const uint8_t* table, size_t size, uint16_t totalImages,
+                             const uint16_t* palette, const uint8_t* paletteLE,
+                             int16_t transparentIndex, std::initializer_list<uint8_t> indices);
+        void putIndexed(int x, int y, uint8_t index, bool masked);
 
         void destroy();
 

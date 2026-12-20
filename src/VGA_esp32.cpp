@@ -67,10 +67,11 @@ void* VGA_esp32::allocateMemory(size_t size, bool psram, bool fallback){
     uint32_t caps = MALLOC_CAP_8BIT | (psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL);
     void* ptr = heap_caps_aligned_alloc(psram ? 64 : 4, size, caps);
 
-    // Если не хватило SRAM, пробуем PSRAM
-    if (!ptr && !psram && fallback) {
-        psram = true;
-        ptr = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // If the preferred memory region failed, try the other region.
+    if (!ptr && fallback) {
+        psram = !psram;
+        caps = MALLOC_CAP_8BIT | (psram ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL);
+        ptr = heap_caps_aligned_alloc(psram ? 64 : 4, size, caps);
     }
 
     if (!ptr) {

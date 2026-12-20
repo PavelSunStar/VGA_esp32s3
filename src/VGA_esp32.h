@@ -1,7 +1,11 @@
 #pragma once
 
 #include <Arduino.h>
+#include "esp_lcd_panel_ops.h"
+
+//#include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
+#include "esp_lcd_panel_io.h"
 
 #include "structures.h"
 #include "Matrix.h"
